@@ -10,7 +10,7 @@ const AI_MAX_IMAGES = 4;
 const AI_MAX_IMAGE_BYTES = 100 * 1024; // must match api/parse.js
 
 let state = loadState();
-let draft = null;        // expense being edited in the dialog
+let draft = null;        // expense being edited in the inline editor
 let lastResult = null;   // latest compute() output
 
 function loadState() {
@@ -86,7 +86,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
     window.I18n.setLang(b.dataset.lang);
     applyLanguage();
     render();
-    if ($("expenseDialog").open) {
+    if (editorOpen()) {
         $("dialogTitle").textContent = t(draft.id ? "editExpenseTitle" : "addExpenseTitle");
         renderDraft();
     }
@@ -494,6 +494,7 @@ $("peopleList").addEventListener("click", e => {
         const involved = state.expenses.some(x => x.participants?.includes(removeId) || x.items?.some(it => it.people.includes(removeId)));
         if (involved && !confirm(t("removeConfirm", { name: p.name }))) return;
         state.people = state.people.filter(x => x.id !== removeId);
+        if (editorOpen()) closeExpense();
         state.expenses.forEach(x => {
             x.participants = (x.participants || []).filter(id => id !== removeId);
             (x.items || []).forEach(it => { it.people = it.people.filter(id => id !== removeId); });
@@ -526,8 +527,22 @@ function openExpense(id) {
     $("deleteExpenseBtn").classList.toggle("hidden", !id);
     setDialogError("");
     renderDraft();
-    $("expenseDialog").showModal();
-    if (!id) $("dialogBody").querySelector("[data-f='name']").focus();
+    const editor = $("expenseEditor");
+    editor.classList.remove("hidden");
+    editor.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!id) $("dialogBody").querySelector("[data-f='name']").focus({ preventScroll: true });
+}
+
+// Keep sticky/scroll offsets clear of the pinned top bar, whose height changes with screen width.
+const topbar = document.querySelector(".topbar");
+if (topbar) new ResizeObserver(() =>
+    document.documentElement.style.setProperty("--topbar-h", topbar.offsetHeight + "px")).observe(topbar);
+
+function editorOpen() { return !$("expenseEditor").classList.contains("hidden"); }
+
+function closeExpense() {
+    $("expenseEditor").classList.add("hidden");
+    setDialogError("");
 }
 
 function togglePills(selected, attr, extra = "") {
@@ -729,16 +744,16 @@ $("expenseForm").addEventListener("submit", e => {
         setDialogError("errStorageFull");
         return;
     }
-    $("expenseDialog").close();
+    closeExpense();
     render();
 });
 
-$("cancelBtn").addEventListener("click", () => $("expenseDialog").close());
+$("cancelBtn").addEventListener("click", closeExpense);
 
 $("deleteExpenseBtn").addEventListener("click", () => {
     if (!draft?.id || !confirm(t("deleteConfirm", { name: draft.name || t("thisExpense") }))) return;
     state.expenses = state.expenses.filter(x => x.id !== draft.id);
-    $("expenseDialog").close();
+    closeExpense();
     commit();
 });
 

@@ -408,7 +408,35 @@ dialog {
 }
 dialog::backdrop { background: rgba(40, 30, 80, 0.45); }
 dialog h2 { text-align: center; }
-#expenseForm { padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+#expenseForm { display: flex; flex-direction: column; gap: 14px; }
+.expense-editor { margin-bottom: 16px; scroll-margin-top: calc(var(--topbar-h, 0px) + 16px); }
+.editor-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.editor-head h3 { margin: 0; text-align: left; }
+.editor-head .dialog-actions { flex-wrap: nowrap; }
+.editor-head .btn { white-space: nowrap; }
+
+@media (max-width: 560px) {
+    .expense-editor { scroll-margin-top: calc(var(--topbar-h, 0px) + 8px); }
+    /* Title on its own line, buttons share a full-width row and stay reachable while scrolling */
+    .editor-head {
+        flex-direction: column; align-items: stretch; gap: 10px;
+        position: sticky; top: var(--topbar-h, 0px); z-index: 2;
+        background: var(--card); margin: -18px -16px 0; padding: 14px 16px 10px;
+        border-radius: var(--radius) var(--radius) 0 0;
+        box-shadow: 0 6px 10px -8px rgba(30, 20, 70, 0.35);
+    }
+    .editor-head h3 { text-align: center; }
+    .editor-head .dialog-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+    .editor-head .btn { padding: 9px 8px; }
+    /* 16px stops iOS from zooming in on focus */
+    #expenseForm input, #expenseForm select { font-size: 16px; }
+    .seg { display: flex; }
+    .seg button { flex: 1; }
+}
+@media (max-width: 380px) {
+    .item-top { grid-template-columns: 1fr auto; }
+    .item-top [data-if="name"] { grid-column: 1 / -1; }
+}
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 0.88rem; color: var(--muted); font-weight: 600; }
 .field-label { font-size: 0.88rem; color: var(--muted); font-weight: 600; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
