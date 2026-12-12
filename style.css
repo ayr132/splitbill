@@ -145,7 +145,7 @@ h3 { font-size: 1.05rem; margin: 0 0 4px; }
     display: flex;
     gap: 6px;
     overflow-x: auto;
-    justify-content: center;
+    justify-content: flex-start;
     padding: 6px 0 12px;
     scrollbar-width: none;
 }
@@ -779,6 +779,16 @@ button:not(.glass-btn):not(.name-btn):not(.remove-btn):active:not(:disabled), .f
     fill: var(--card);
     filter: drop-shadow(0 25px 3px rgba(102, 102, 102, 0.2));
 }
+/* A smaller copy of the Get started button, sitting just under it */
+.use-plan-wrap { margin-top: 14px; }
+.glass-btn.use-plan-btn {
+    --w: min(320px, max(240px, 72vw), 100%);
+    --h: clamp(46px, 13vw, 54px);
+    padding: 0 0.6rem 0 1.1rem;
+}
+.use-plan-btn .text { font-size: clamp(14px, 4vw, 17px); }
+.use-plan-btn .btn-icon { width: clamp(26px, 7vw, 30px); height: clamp(26px, 7vw, 30px); }
+.use-plan-btn .btn-icon .svg { width: clamp(10px, 2.8vw, 12px); }
 .glass-btn:hover { background: rgba(0, 0, 0, 0); transform: translateY(-3px); }
 .glass-btn:hover .btn-icon { transform: scale(1.1); }
 .glass-btn:active { transform: scale(0.94); }
@@ -947,7 +957,23 @@ body.planning .trip-only { display: none !important; }
 .plan-total { font-weight: 600; color: var(--muted); }
 .plan-for { display: flex; align-items: center; justify-content: center; gap: 8px; margin: -4px 0 0 !important; }
 .plan-for .pill { font-weight: 700; }
-.plan-map-link { display: block; width: fit-content; margin-top: 4px; font-size: 0.9rem; color: var(--accent); font-weight: 600; }
+.plan-map-link { font-size: 0.85rem; color: var(--accent); font-weight: 600; white-space: nowrap; }
+.plan-loc-group { display: flex; flex-direction: column; gap: 10px; }
+.plan-loc-group h4 { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+.plan-place { display: flex; flex-direction: column; gap: 8px; background: var(--soft); border-radius: 18px; padding: 10px; }
+.plan-place-head { display: flex; align-items: center; gap: 8px; }
+.plan-badge {
+    flex: none; width: 28px; height: 28px; border-radius: 999px; display: grid; place-items: center;
+    background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 0.8rem;
+}
+.plan-badge.origin { background: var(--bar); color: #fff; }
+.plan-link-status { margin: 0 0 0 4px; color: var(--muted); }
+.plan-link-status:empty { display: none; }
+.plan-link-status.bad { color: var(--danger); }
+.plan-where-line { display: flex; align-items: center; gap: 8px; }
+.plan-where-line + .plan-where-line { margin-top: 6px; }
+.plan-map { height: 320px; border-radius: 16px; overflow: hidden; background: var(--soft); }
+.plan-map iframe { width: 100%; height: 100%; border: 0; display: block; }
 .plan-total b { color: var(--text); font-variant-numeric: tabular-nums; }
 .plan-nav { display: flex; align-items: center; gap: 8px; }
 
@@ -992,9 +1018,75 @@ body.planning .trip-only { display: none !important; }
     .plan-counter input { font-size: 1.4rem; }
     .plan-nav .btn { flex: 1; padding: 11px 12px; }
     .plan-nav .spacer { display: none; }
-    .plan-row { grid-template-columns: minmax(0, 1fr) auto; }
-    .plan-row-label { grid-column: 1 / -1; margin-bottom: -6px; }
+    /* Label and Edit share the first line; the value gets the full width under them */
+    .plan-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+    .plan-row-label { grid-column: 1; grid-row: 1; }
+    .plan-row > .link-btn { grid-column: 2; grid-row: 1; }
+    .plan-row-value { grid-column: 1 / -1; grid-row: 2; }
+    .plan-where-line .plan-map-link { display: block; margin-top: 2px; }
+    .plan-trip-name { font-size: 1.3rem; }
+    .plan-map { height: 260px; }
 }
 @media (prefers-reduced-motion: reduce) {
     .plan-dot, .plan-progress span { transition: none; }
+}
+
+/* Planner on small tablets: the cost's two options move under its name and amount */
+@media (min-width: 561px) and (max-width: 760px) {
+    .plan-cost { grid-template-columns: minmax(0, 1fr) 120px auto; }
+    .plan-cost [data-cost-remove] { grid-row: 1; grid-column: 3; }
+    .plan-mode { grid-row: 2; grid-column: 1 / -1; justify-self: start; }
+    .plan-map { height: 300px; }
+}
+.plan-where-line { align-items: flex-start; }
+@media (max-width: 900px) {
+    .plan-where-line .plan-map-link { display: block; margin-top: 2px; }
+}
+/* Centre the tabs when they fit, but start from the left when they scroll,
+   so the first tab is never cut off on tablets. */
+.tabs .tab:first-child { margin-left: auto; }
+.tabs .tab:last-child { margin-right: auto; }
+.plan-where-line .plan-badge { margin-top: -2px; }
+
+/* Touch screens (phones and tablets): bigger tap targets in the planner */
+@media (pointer: coarse) {
+    .plan-mode button { padding: 9px 14px; font-size: 0.88rem; }
+    .calc-key { height: 44px; min-width: 48px; }
+    .plan-tentative .link-btn, .plan-for .link-btn, .plan-steps button { padding-top: 7px; padding-bottom: 7px; }
+    .plan-place .icon-btn, .plan-cost .icon-btn { width: 36px; height: 36px; padding: 0; }
+}
+
+/* ---------- Use the plan: confirmation ---------- */
+.use-plan-card { display: flex; flex-direction: column; gap: 12px; border: 2px solid var(--accent); scroll-margin-top: calc(var(--topbar-h, 0px) + 16px); }
+.use-plan-card .card-title { margin-bottom: 0; }
+.up-desc { margin: -4px 0 0; text-align: center; }
+.up-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; }
+.up-fact { background: var(--soft); border-radius: 16px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+.up-fact > span { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.up-fact b { overflow-wrap: anywhere; }
+.up-people { display: flex; flex-wrap: wrap; gap: 6px; }
+.up-sub { margin: 6px 0 0; font-size: 1rem; }
+.up-hint { margin: 0; }
+.up-edit { display: flex; flex-direction: column; gap: 10px; }
+.up-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px minmax(150px, auto) auto; gap: 8px; align-items: center; }
+.up-payer { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.up-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+    .up-facts { grid-template-columns: 1fr; }
+    .up-edit-row { grid-template-columns: minmax(0, 1fr) 110px auto; background: var(--soft); border-radius: 16px; padding: 8px; }
+    .up-payer { grid-column: 1 / -1; grid-row: 2; }
+    .up-payer select { flex: 1; }
+}
+@media (max-width: 560px) {
+    .up-edit-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .up-edit-row [data-up-f="name"] { grid-column: 1 / -1; }
+    .up-edit-row [data-up-f="amount"] { grid-column: 1; grid-row: 2; }
+    .up-edit-row .icon-btn { grid-column: 2; grid-row: 2; }
+    .up-payer { grid-row: 3; }
+    .up-edit-row input, .up-edit-row select { font-size: 16px; }
+    /* Proceed first and widest; the other two share a row under it */
+    .up-actions { display: grid; grid-template-columns: 1fr 1fr; }
+    .up-actions .spacer { display: none; }
+    .up-actions [data-up-proceed] { grid-column: 1 / -1; grid-row: 1; padding: 12px; }
+    .up-actions .btn { padding: 11px 10px; }
 }

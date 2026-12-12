@@ -93,6 +93,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
     if (aiData && $("aiDialog").open) renderAiPreview();
     if ($("exportDialog").open) openExport();
     if ($("reportDialog").open) openReport();
+    renderUsePlan();
     renderPlan();
     // Re-translate any error message that's currently on screen.
     setDialogError(dialogErrorState.key, dialogErrorState.vars);
@@ -520,9 +521,12 @@ const PLAN_LABELS = {
     name: "planStepName", date: "planStepDate", location: "planStepLocation", people: "planStepPeople",
     names: "planStepNames", budget: "planStepBudget", tentative: "planStepTentative",
 };
+// A place: what the user calls it, an optional Google Maps link, and the pin read from that link.
+// `auto` remembers a name filled in from a link, so a new link can replace it but never a typed name.
+const newPlace = () => ({ id: uid(), name: "", link: "", lat: null, lng: null, auto: "" });
 const emptyPlan = () => ({
     step: 0, reached: 0, name: "", start: "", startTime: "", end: "", endTime: "",
-    location: "", mapLink: "", count: 2, names: [], budget: [],
+    origin: newPlace(), places: [newPlace()], count: 2, names: [], budget: [],
 });
 // Only plain web links are allowed, so a pasted link can't run script when opened.
 const isWebLink = s => /^https?:\/\/\S+$/i.test((s || "").trim());
@@ -533,7 +537,15 @@ let planErrorKey = "";
 function loadPlan() {
     try {
         const p = JSON.parse(localStorage.getItem(PLAN_KEY));
-        if (p && typeof p === "object") return { ...emptyPlan(), ...p };
+        if (p && typeof p === "object") {
+            const merged = { ...emptyPlan(), ...p };
+            // Plans saved before places existed had one location and one link.
+            if (!Array.isArray(p.places)) merged.places = [{ ...newPlace(), name: p.location || "", link: p.mapLink || "" }];
+            if (!merged.places.length) merged.places = [newPlace()];
+            delete merged.location;
+            delete merged.mapLink;
+            return merged;
+        }
     } catch (_) { /* unavailable or corrupt */ }
     return emptyPlan();
 }
@@ -621,8 +633,8 @@ function planCheck(step) {
             if ((!plan.end || plan.end === plan.start) && plan.startTime && plan.endTime && plan.endTime < plan.startTime) return "planErrEndTime";
             return "";
         case "location":
-            if (!plan.location.trim()) return "planErrLocation";
-            return plan.mapLink.trim() && !isWebLink(plan.mapLink) ? "planErrLink" : "";
+            if (!plan.places.some(p => p.name.trim())) return "planErrLocation";
+            return [plan.origin, ...plan.places].some(p => p.link.trim() && !isWebLink(p.link)) ? "planErrLink" : "";
         case "people": return plan.count >= 1 ? "" : "planErrPeople";
         default: return "";
     }
@@ -662,11 +674,16 @@ function renderPlan() {
             </div>`;
     } else if (key === "location") {
         body = `${q(t("planLocationQ"))}
-            <input type="text" data-plan="location" value="${esc(plan.location)}" placeholder="${esc(t("planLocationPh"))}" aria-label="${esc(t("planStepLocation"))}" autocomplete="off">
-            <label class="field">${t("planMapLink")}
-                <input type="url" data-plan="mapLink" value="${esc(plan.mapLink)}" placeholder="${esc(t("planMapLinkPh"))}" inputmode="url" autocomplete="off">
-            </label>
-            <p class="muted small-text">${t("planMapLinkHint")}</p>`;
+            <p class="muted small-text">${t("planMapLinkHint")}</p>
+            <div class="plan-loc-group">
+                <h4>${t("planFrom")}</h4>
+                ${placeHtml(plan.origin, "origin", t("planStartBadge"), t("planFromPh"), false)}
+            </div>
+            <div class="plan-loc-group">
+                <h4>${t("planTo")}</h4>
+                ${plan.places.map((p, i) => placeHtml(p, p.id, String(i + 1), t("planLocationPh"), plan.places.length > 1)).join("")}
+                <div><button type="button" class="btn ghost small" data-place-add>${t("planAddPlace")}</button></div>
+            </div>`;
     } else if (key === "people") {
         body = `${q(t("planPeopleQ"))}
             <div class="plan-counter">
@@ -726,13 +743,15 @@ function renderPlan() {
     }
     $("planBody").innerHTML = body;
     $("planError").textContent = planErrorKey ? t(planErrorKey) : "";
+    if (key === "tentative") drawPlanMap();
 
     const namesEmpty = key === "names" && !plan.names.slice(0, plan.count).some(n => n && n.trim());
     const nextLabel = step === last - 1 ? t("planSeeTentative") : namesEmpty ? t("planSkip") : t("planNext");
     $("planNav").innerHTML = step === last
         ? `<button type="button" class="btn ghost danger-text" data-plan-reset>${t("planStartOver")}</button>
            <span class="spacer"></span>
-           <button type="button" class="btn" data-plan-go="0">${t("edit")}</button>`
+           <button type="button" class="btn ghost" data-plan-go="0">${t("edit")}</button>
+           <button type="button" class="btn" data-plan-download>⬇ ${t("download")}</button>`
         : `${step > 0 ? `<button type="button" class="btn ghost" data-plan-back>${t("planBack")}</button>` : ""}
            <span class="spacer"></span>
            <button type="submit" class="btn">${nextLabel}</button>`;
@@ -757,8 +776,8 @@ function planTentativeHtml() {
             <h3 class="plan-trip-name">${esc(plan.name)}</h3>
             <p class="muted">${t("planTentativeTitle")}</p>
             ${row(t("planWhen"), esc(planDateText()), 1)}
-            ${row(t("planWhere"), `${esc(plan.location)}${isWebLink(plan.mapLink)
-                ? `<a class="plan-map-link" href="${esc(plan.mapLink.trim())}" target="_blank" rel="noopener noreferrer">📍 ${t("planOpenMap")}</a>` : ""}`, 2)}
+            ${row(t("planWhere"), whereHtml(), 2)}
+            <div class="plan-map hidden" id="planMap" role="region" aria-label="${esc(t("planMapAria"))}"></div>
             ${row(t("planWho"), who, 4)}
             <div class="plan-budget">
                 <div class="plan-budget-head">
@@ -777,6 +796,184 @@ function planTentativeHtml() {
                 ${days > 1 ? `<div class="plan-stat"><span>${t("planPerPersonDay")}</span><b>${money(Math.round(perPerson / days))}</b></div>` : ""}
             </div>
         </div>`;
+}
+
+// ---------- Places (location step) ----------
+const linkStatus = new Map();   // place key -> status text key ("planLinkFinding", …) while/after reading a link
+const linkTimers = new Map();
+
+const placeByKey = key => (key === "origin" ? plan.origin : plan.places.find(p => p.id === key));
+const placeLinkHtml = p => isWebLink(p.link)
+    ? `<a class="plan-map-link" href="${esc(p.link.trim())}" target="_blank" rel="noopener noreferrer">${t("planOpenMap")}</a>` : "";
+
+function linkStatusText(key, p) {
+    const s = linkStatus.get(key);
+    if (s === "planLinkFound") return t("planLinkFound", { name: esc(p.auto || p.name) });
+    if (s) return t(s);
+    return p.link.trim() && p.lat !== null ? t("planLinkPin") : "";
+}
+
+function placeHtml(p, key, badge, placeholder, removable) {
+    return `
+        <div class="plan-place" data-place="${esc(key)}">
+            <div class="plan-place-head">
+                <span class="plan-badge ${key === "origin" ? "origin" : ""}" aria-hidden="true">${esc(badge)}</span>
+                <input type="text" data-place-f="name" value="${esc(p.name)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off">
+                ${removable ? `<button type="button" class="icon-btn" data-place-remove="${esc(key)}" aria-label="${esc(t("planRemovePlace"))}">&times;</button>` : ""}
+            </div>
+            <input type="url" data-place-f="link" value="${esc(p.link)}" placeholder="${esc(t("planMapLinkPh"))}" aria-label="${esc(t("planMapLink"))}" inputmode="url" autocomplete="off">
+            <p class="plan-link-status small-text" data-link-status>${linkStatusText(key, p)}</p>
+        </div>`;
+}
+
+function setLinkStatus(key, status) {
+    if (status) linkStatus.set(key, status); else linkStatus.delete(key);
+    const el = $("planBody").querySelector(`[data-place="${CSS.escape(key)}"] [data-link-status]`);
+    const p = placeByKey(key);
+    if (el && p) {
+        el.innerHTML = linkStatusText(key, p);
+        el.classList.toggle("bad", status === "planLinkFail");
+    }
+}
+
+// Read the place out of a pasted link. Full links are read here; short share links
+// (maps.app.goo.gl/…) are followed by /api/map-link, since the browser can't follow them.
+async function readPlaceLink(key) {
+    const p = placeByKey(key);
+    if (!p) return;
+    const link = p.link.trim();
+    if (!isWebLink(link)) { setLinkStatus(key, ""); return; }
+    let info = window.MapLink.parse(link);
+    if (window.MapLink.isShortLink(link) || !info || (!info.name && info.lat === null)) {
+        setLinkStatus(key, "planLinkFinding");
+        try {
+            const r = await fetch(`/api/map-link?url=${encodeURIComponent(link)}`);
+            info = r.ok ? await r.json() : null;
+        } catch (_) { info = null; }
+    }
+    if (placeByKey(key) !== p || p.link.trim() !== link) return;   // changed while waiting
+    if (!info || (!info.name && info.lat === null)) { setLinkStatus(key, "planLinkFail"); return; }
+    p.lat = info.lat;
+    p.lng = info.lng;
+    if (info.name && (!p.name.trim() || p.name === p.auto)) {
+        p.name = info.name;
+        const input = $("planBody").querySelector(`[data-place="${CSS.escape(key)}"] [data-place-f="name"]`);
+        if (input) input.value = info.name;
+    }
+    if (info.name) p.auto = info.name;
+    setLinkStatus(key, info.name ? "planLinkFound" : "planLinkPin");
+    if (planErrorKey === "planErrLocation" && p.name.trim()) setPlanError("");
+    savePlan();
+}
+
+function whereHtml() {
+    const o = plan.origin;
+    const from = o.name.trim() || o.lat !== null
+        ? `<div class="plan-where-line"><span class="plan-badge origin">${esc(t("planStartBadge"))}</span>
+               <span><span class="muted">${t("planFromLabel")}</span> ${esc(o.name.trim() || `${o.lat}, ${o.lng}`)} ${placeLinkHtml(o)}</span></div>` : "";
+    const to = plan.places.filter(p => p.name.trim() || p.lat !== null).map((p, i) => `
+        <div class="plan-where-line"><span class="plan-badge">${i + 1}</span>
+            <span>${esc(p.name.trim() || `${p.lat}, ${p.lng}`)} ${placeLinkHtml(p)}</span></div>`).join("");
+    return from + to;
+}
+
+// ---------- Map on the tentative step ----------
+// With a Google Maps API key (from /api/map-config) the map is drawn with the Maps JavaScript API:
+// one numbered pin per place. Without a key, or if the key is refused, a keyless Google Maps
+// embed shows the same places as a route.
+let mapsKeyPromise = null;
+let mapsApiPromise = null;
+let mapsAuthFailed = false;
+
+function getMapsKey() {
+    if (!mapsKeyPromise) {
+        mapsKeyPromise = fetch("/api/map-config")
+            .then(r => (r.ok ? r.json() : {}))
+            .then(j => (typeof j.key === "string" && j.key ? j.key : null))
+            .catch(() => null);
+    }
+    return mapsKeyPromise;
+}
+
+function loadMapsApi(key) {
+    if (!mapsApiPromise) {
+        mapsApiPromise = new Promise((resolve, reject) => {
+            window.__splitbillMapsReady = resolve;
+            window.gm_authFailure = () => { mapsAuthFailed = true; drawPlanMap(); };
+            const s = document.createElement("script");
+            const lang = window.I18n.getLang() === "ms" ? "ms" : "en";
+            s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&language=${lang}&callback=__splitbillMapsReady`;
+            s.async = true;
+            s.onerror = reject;
+            document.head.appendChild(s);
+        });
+    }
+    return mapsApiPromise;
+}
+
+function planMapPoints() {
+    const pts = [];
+    const add = (p, label, origin) => {
+        if (p.name.trim() || p.lat !== null) pts.push({ label, origin, name: p.name.trim(), lat: p.lat, lng: p.lng });
+    };
+    add(plan.origin, t("planStartBadge"), true);
+    plan.places.filter(p => p.name.trim() || p.lat !== null).forEach((p, i) => add(p, String(i + 1), false));
+    return pts;
+}
+
+function drawEmbedMap(el, pts) {
+    const at = p => (p.lat !== null ? `${p.lat},${p.lng}` : p.name);
+    const src = pts.length === 1
+        ? `https://maps.google.com/maps?q=${encodeURIComponent(at(pts[0]))}&z=13&output=embed`
+        : `https://maps.google.com/maps?saddr=${encodeURIComponent(at(pts[0]))}&daddr=${pts.slice(1).map(p => encodeURIComponent(at(p))).join("+to:")}&output=embed`;
+    el.innerHTML = `<iframe src="${esc(src)}" title="${esc(t("planMapAria"))}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>`;
+}
+
+async function drawJsMap(el, pts) {
+    const g = window.google.maps;
+    const map = new g.Map(el, { zoom: 12, center: { lat: 4.2, lng: 101.9 }, mapTypeControl: false, streetViewControl: false, fullscreenControl: true });
+    const geocoder = new g.Geocoder();
+    const bounds = new g.LatLngBounds();
+    const info = new g.InfoWindow();
+    let placed = 0;
+    for (const p of pts) {
+        let pos = p.lat !== null ? { lat: p.lat, lng: p.lng } : null;
+        if (!pos) {
+            // No pin in the link (or no link): look the name up.
+            try {
+                const { results } = await geocoder.geocode({ address: p.name });
+                if (results[0]) pos = results[0].geometry.location.toJSON();
+            } catch (_) { /* not found */ }
+        }
+        if (!pos || !el.isConnected) continue;
+        const marker = new g.Marker({
+            map, position: pos, title: p.name,
+            label: { text: p.label, color: "#ffffff", fontWeight: "700" },
+            zIndex: p.origin ? 1 : 10,
+        });
+        marker.addListener("click", () => { info.setContent(document.createTextNode(p.name || `${pos.lat}, ${pos.lng}`)); info.open({ map, anchor: marker }); });
+        bounds.extend(pos);
+        placed++;
+    }
+    if (!placed) { drawEmbedMap(el, pts); return; }
+    if (placed === 1) { map.setCenter(bounds.getCenter()); map.setZoom(13); } else map.fitBounds(bounds, 48);
+}
+
+async function drawPlanMap() {
+    const el = $("planMap");
+    if (!el) return;
+    const pts = planMapPoints();
+    el.classList.toggle("hidden", !pts.length);
+    if (!pts.length) return;
+    const key = mapsAuthFailed ? null : await getMapsKey();
+    if (!el.isConnected) return;
+    if (!key) { drawEmbedMap(el, pts); return; }
+    try {
+        await loadMapsApi(key);
+        if (el.isConnected && !mapsAuthFailed) await drawJsMap(el, pts);
+    } catch (_) {
+        if (el.isConnected) drawEmbedMap(el, pts);
+    }
 }
 
 // Jumping ahead stops at the first earlier step that isn't filled in yet.
@@ -827,6 +1024,17 @@ $("planForm").addEventListener("input", e => {
         const it = plan.budget.find(x => x.id === el.closest("[data-cost]").dataset.cost);
         if (it) it[el.dataset.costF] = el.value;
         updatePlanCosts();
+    } else if (el.dataset.placeF) {
+        const key = el.closest("[data-place]").dataset.place;
+        const p = placeByKey(key);
+        if (!p) return;
+        p[el.dataset.placeF] = el.value;
+        if (el.dataset.placeF === "link") {
+            // A new link means a new pin; read it once typing or pasting has settled.
+            p.lat = p.lng = null;
+            clearTimeout(linkTimers.get(key));
+            linkTimers.set(key, setTimeout(() => readPlaceLink(key), 400));
+        }
     } else if (el.dataset.calc !== undefined) {
         el.closest(".plan-calc").querySelector(".calc-error").textContent = "";
         return;
@@ -932,6 +1140,24 @@ $("planForm").addEventListener("click", e => {
         savePlan();
         return;
     }
+    if (e.target.closest("[data-plan-download]")) { openReport("plan"); return; }
+    if (e.target.closest("[data-place-add]")) {
+        const p = newPlace();
+        plan.places.push(p);
+        savePlan();
+        renderPlan();
+        $("planBody").querySelector(`[data-place="${p.id}"] input`)?.focus();
+        return;
+    }
+    const removePlace = e.target.closest("[data-place-remove]");
+    if (removePlace) {
+        plan.places = plan.places.filter(p => p.id !== removePlace.dataset.placeRemove);
+        if (!plan.places.length) plan.places.push(newPlace());
+        linkStatus.delete(removePlace.dataset.placeRemove);
+        savePlan();
+        renderPlan();
+        return;
+    }
     if (e.target.closest("[data-cost-add]")) {
         const id = uid();
         plan.budget.push({ id, label: "", amount: "", mode: "total" });
@@ -968,6 +1194,136 @@ $("getStartedBtn").addEventListener("click", () => {
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     input.scrollIntoView({ behavior, block: "center" });
     input.focus({ preventScroll: true });
+});
+
+// ---------- Use the plan for the real trip ----------
+// Nothing is changed until the confirmation section's Proceed button: it shows the trip name,
+// the people and the planned costs as shared expenses (split equally between everyone), and
+// "Edit expenses" lets the user fix names, amounts and who paid before anything is saved.
+let planDraft = null;   // { title, names: [string], expenses: [{ id, name, amount, payer: index }], editing }
+let planDraftError = "";
+
+function planDraftFromPlan() {
+    const seen = new Map();   // lower-case name -> index in names
+    const names = [];
+    Array.from({ length: Math.max(plan.count, 1) }, (_, i) => (plan.names[i] || "").trim() || t("planPersonPh", { n: i + 1 }))
+        .forEach(n => { if (!seen.has(n.toLowerCase())) { seen.set(n.toLowerCase(), names.length); names.push(n); } });
+    const expenses = plan.budget
+        .filter(it => costTotal(it) > 0)
+        .map(it => ({ id: uid(), name: it.label.trim() || t("defaultItem"), amount: (costTotal(it) / 100).toFixed(2), payer: 0 }));
+    return { title: plan.name.trim(), names, expenses, editing: false };
+}
+
+function renderUsePlan() {
+    const card = $("usePlanCard");
+    const d = planDraft;
+    card.classList.toggle("hidden", !d);
+    if (!d) return;
+    const total = d.expenses.reduce((s, x) => s + toCents(x.amount), 0);
+    const pillFor = i => `<span class="pill" style="--pc:${COLORS[i % COLORS.length]}">${esc(d.names[i] ?? "?")}</span>`;
+    const options = sel => d.names.map((n, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
+
+    const list = !d.expenses.length
+        ? `<p class="muted">${t("usePlanNoExpenses")}</p>`
+        : d.editing
+            ? `<div class="up-edit">${d.expenses.map(x => `
+                <div class="up-edit-row" data-up="${x.id}">
+                    <input type="text" data-up-f="name" value="${esc(x.name)}" aria-label="${esc(t("thItem"))}" autocomplete="off">
+                    <input type="number" data-up-f="amount" min="0" step="0.01" inputmode="decimal" value="${esc(x.amount)}" aria-label="${esc(t("thAmount"))}">
+                    <label class="up-payer"><span>${t("paidByLabel")}</span><select data-up-f="payer">${options(x.payer)}</select></label>
+                    <button type="button" class="icon-btn" data-up-remove="${x.id}" aria-label="${esc(t("removeItem"))}">&times;</button>
+                </div>`).join("")}
+               </div>`
+            : `<div class="table-scroll"><table>
+                <thead><tr><th>${t("thItem")}</th><th>${t("thBillPayer")}</th><th class="num">${t("thAmount")}</th></tr></thead>
+                <tbody>${d.expenses.map(x => `<tr><td>${esc(x.name)}</td><td>${pillFor(x.payer)}</td>${moneyCell(toCents(x.amount))}</tr>`).join("")}</tbody>
+                <tfoot><tr><td colspan="2">${t("total")}</td>${moneyCell(total)}</tr></tfoot>
+               </table></div>`;
+
+    card.innerHTML = `
+        <h2 class="card-title">${t("usePlanTitle")}</h2>
+        <p class="muted up-desc">${t("usePlanDesc")}</p>
+        <div class="up-facts">
+            <div class="up-fact"><span>${t("usePlanTrip")}</span><b>${esc(d.title || t("defaultTrip"))}</b></div>
+            <div class="up-fact"><span>${t("usePlanPeople")}</span><div class="up-people">${d.names.map((_, i) => pillFor(i)).join("")}</div></div>
+        </div>
+        <h3 class="up-sub">${t("usePlanExpenses")} <span class="muted small-text">· ${t("splitEveryone")}</span></h3>
+        ${list}
+        ${d.expenses.length ? `<p class="muted small-text up-hint">${t("usePlanPaidHint")}</p>` : ""}
+        <p class="error" aria-live="assertive">${planDraftError ? t(planDraftError) : ""}</p>
+        <div class="up-actions">
+            <button type="button" class="btn ghost" data-up-cancel>${t("cancel")}</button>
+            <span class="spacer"></span>
+            ${d.expenses.length ? `<button type="button" class="btn ghost" data-up-edit>${t(d.editing ? "usePlanDoneEdit" : "usePlanEdit")}</button>` : ""}
+            <button type="button" class="btn" data-up-proceed>${t("usePlanProceed")}</button>
+        </div>`;
+}
+
+function proceedUsePlan() {
+    const d = planDraft;
+    if (d.expenses.some(x => !x.name.trim() || !toCents(x.amount))) {
+        planDraftError = "usePlanErrAmount";
+        renderUsePlan();
+        return;
+    }
+    if (d.title) state.title = d.title;
+    // Reuse friends already on the trip with the same name; add the rest.
+    const ids = d.names.map(name => {
+        const found = state.people.find(p => p.name.toLowerCase() === name.toLowerCase());
+        if (found) return found.id;
+        const p = { id: uid(), name, color: nextColor() };
+        state.people.push(p);
+        return p.id;
+    });
+    const everyone = [...new Set(ids)];
+    d.expenses.forEach(x => state.expenses.push({
+        id: uid(), name: x.name.trim(), payer: ids[x.payer] ?? ids[0], mode: "equal",
+        amount: (toCents(x.amount) / 100).toFixed(2), paidOverride: "", participants: everyone, items: [], receipt: null,
+    }));
+    planDraft = null;
+    planDraftError = "";
+    renderUsePlan();
+    commit();
+    showTab("shared");
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    $("expenseList").scrollIntoView({ behavior, block: "start" });
+}
+
+$("usePlanBtn").addEventListener("click", () => {
+    const planned = plan.name.trim() || plan.names.some(n => n && n.trim()) || plan.budget.some(it => costTotal(it) > 0);
+    if (!planned) {
+        alert(t("usePlanEmpty"));
+        showTab("plan");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+    }
+    planDraft = planDraftFromPlan();
+    planDraftError = "";
+    renderUsePlan();
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    $("usePlanCard").scrollIntoView({ behavior, block: "start" });
+});
+
+$("usePlanCard").addEventListener("input", e => {
+    const row = e.target.closest("[data-up]");
+    const x = row && planDraft.expenses.find(v => v.id === row.dataset.up);
+    if (!x) return;
+    const f = e.target.dataset.upF;
+    x[f] = f === "payer" ? Number(e.target.value) : e.target.value;
+    if (planDraftError) { planDraftError = ""; $("usePlanCard").querySelector(".error").textContent = ""; }
+});
+
+$("usePlanCard").addEventListener("click", e => {
+    if (!planDraft) return;
+    if (e.target.closest("[data-up-cancel]")) { planDraft = null; planDraftError = ""; renderUsePlan(); return; }
+    if (e.target.closest("[data-up-proceed]")) { proceedUsePlan(); return; }
+    if (e.target.closest("[data-up-edit]")) { planDraft.editing = !planDraft.editing; planDraftError = ""; renderUsePlan(); return; }
+    const remove = e.target.closest("[data-up-remove]");
+    if (remove) {
+        planDraft.expenses = planDraft.expenses.filter(x => x.id !== remove.dataset.upRemove);
+        if (!planDraft.expenses.length) planDraft.editing = false;
+        renderUsePlan();
+    }
 });
 
 $("addPersonForm").addEventListener("submit", e => {
@@ -1812,9 +2168,9 @@ const REP = { w: 1080, pageH: 1527, margin: 32, pad: 64, band: 150, bandSmall: 7
 let reportFormat = "png";
 let reportCache = null;   // { long, pages } canvases for the current open report
 
-function buildReportRows() {
-    const r = lastResult;
-    const people = state.people;
+// Drawing helpers shared by the full report and the tentative plan: each builder adds rows
+// (height + draw function) that paintReport lays out on one long image or on A4 pages.
+function reportKit() {
     const { pad } = REP;
     const inner = REP.w - pad * 2;
     const rows = [];
@@ -1884,6 +2240,14 @@ function buildReportRows() {
         }
     };
     const moneyCellV = (c, color) => ({ text: moneyText(c), color: c === 0 ? IMG.muted : color || IMG.text });
+
+    return { pad, inner, rows, add, gap, font, plain, measure, right, netColor, who, pillWidth, drawPill, drawBadge, rule, section, subHead, table, moneyCellV };
+}
+
+function buildReportRows() {
+    const r = lastResult;
+    const people = state.people;
+    const { pad, inner, rows, add, gap, font, measure, right, netColor, who, pillWidth, drawPill, drawBadge, rule, section, subHead, table, moneyCellV } = reportKit();
 
     // ---- Overview tiles ----
     add(132, (ctx, y) => {
@@ -2155,6 +2519,106 @@ function buildReportRows() {
     return rows;
 }
 
+// The tentative plan as report rows (no map: a picture of a map would be blank offline).
+function buildPlanRows() {
+    const { pad, inner, rows, add, gap, font, measure, section, table } = reportKit();
+    const total = planTotal();
+    const days = planDays();
+    const perPerson = plan.count ? Math.round(total / plan.count) : 0;
+
+    // Overview tiles.
+    const tiles = [[t("planBudgetTotal"), moneyText(total)], [t("planPerPerson"), moneyText(perPerson)],
+        days > 1 ? [t("planPerPersonDay"), moneyText(Math.round(perPerson / days))] : [t("reportPeople"), String(plan.count)]];
+    add(132, (ctx, y) => {
+        const tw = (inner - 32) / 3;
+        tiles.forEach(([label, value], k) => {
+            const x = pad + k * (tw + 16);
+            ctx.fillStyle = IMG.soft; roundRect(ctx, x, y + 8, tw, 104, 22); ctx.fill();
+            ctx.font = font(20); ctx.fillStyle = IMG.muted; ctx.fillText(fitText(ctx, label, tw - 40), x + 22, y + 44);
+            ctx.font = font(34, 700); ctx.fillStyle = IMG.text; ctx.fillText(fitText(ctx, value, tw - 40), x + 22, y + 92);
+        });
+    });
+    gap(12);
+
+    const line = (text, opts = {}) => add(opts.h || 46, (ctx, y) => {
+        ctx.font = font(opts.size || 26, opts.weight || 600); ctx.fillStyle = opts.color || IMG.text;
+        ctx.fillText(fitText(ctx, text, inner - (opts.indent || 0)), pad + (opts.indent || 0), y + (opts.base || 32));
+    });
+
+    // When
+    section(t("planWhen"));
+    line(planDateText());
+    gap(16);
+
+    // Where: the starting point (S) and each place (1, 2, …), with its link written out.
+    section(t("planWhere"));
+    const badge = (ctx, x, yc, text, origin) => {
+        ctx.fillStyle = origin ? IMG.bar : IMG.soft;
+        ctx.beginPath(); ctx.arc(x + 17, yc, 17, 0, Math.PI * 2); ctx.fill();
+        ctx.font = font(18, 700); ctx.fillStyle = origin ? "#fff" : IMG.text; ctx.textAlign = "center";
+        ctx.fillText(text, x + 17, yc + 6); ctx.textAlign = "left";
+    };
+    const placeRows = (p, label, origin) => {
+        const name = p.name.trim() || (p.lat !== null ? `${p.lat}, ${p.lng}` : "");
+        if (!name) return;
+        add(52, (ctx, y) => {
+            badge(ctx, pad, y + 26, label, origin);
+            ctx.font = font(26, 600); ctx.fillStyle = IMG.text;
+            let x = pad + 50;
+            if (origin) {
+                ctx.font = font(24, 500); ctx.fillStyle = IMG.muted;
+                ctx.fillText(t("planFromLabel"), x, y + 35);
+                x += ctx.measureText(t("planFromLabel")).width + 10;
+                ctx.font = font(26, 600); ctx.fillStyle = IMG.text;
+            }
+            ctx.fillText(fitText(ctx, name, pad + inner - x), x, y + 35);
+        }, { keep: isWebLink(p.link) });
+        if (isWebLink(p.link)) line(p.link.trim(), { h: 34, size: 19, weight: 500, color: IMG.muted, indent: 50, base: 22 });
+        gap(6);
+    };
+    placeRows(plan.origin, t("planStartBadge"), true);
+    plan.places.forEach((p, i) => placeRows(p, String(i + 1), false));
+    gap(16);
+
+    // Who: the head count, then the names as coloured pills wrapped onto lines.
+    section(t("planWho"));
+    line(plan.count === 1 ? t("planOnePerson") : t("planPeopleN", { n: plan.count }));
+    const names = plan.names.slice(0, plan.count).map(n => (n || "").trim()).filter(Boolean);
+    const lines = [[]];
+    let lineW = 0;
+    names.forEach((n, i) => {
+        measure.font = font(22);
+        const w = Math.min(measure.measureText(n).width, 300) + 28;
+        if (lineW && lineW + w > inner) { lines.push([]); lineW = 0; }
+        lines[lines.length - 1].push({ n, w, color: COLORS[i % COLORS.length] });
+        lineW += w + 10;
+    });
+    if (names.length) lines.forEach(l => add(48, (ctx, y) => {
+        let x = pad;
+        l.forEach(({ n, w, color }) => {
+            ctx.fillStyle = color; roundRect(ctx, x, y + 6, w, 36, 18); ctx.fill();
+            ctx.font = font(22); ctx.fillStyle = IMG.text; ctx.fillText(fitText(ctx, n, 300), x + 14, y + 32);
+            x += w + 10;
+        });
+    }));
+    gap(20);
+
+    // Budget
+    section(t("planStepBudget"));
+    const costs = plan.budget.filter(it => it.label.trim() || toCents(it.amount));
+    if (!costs.length) {
+        line(t("planNoBudget"), { color: IMG.muted, weight: 500 });
+    } else {
+        table([{ w: 0.7 }, { w: 0.3, right: true }], [t("thItem"), t("thAmount")],
+            costs.map(it => [
+                `${it.label.trim() || t("defaultItem")}${it.mode === "person" ? `  (${moneyText(toCents(it.amount))} × ${plan.count})` : ""}`,
+                moneyText(costTotal(it)),
+            ]),
+            [t("planBudgetTotal"), moneyText(total)]);
+    }
+    return rows;
+}
+
 // Paints one canvas: page background, card, header band, the given rows and a footer.
 function paintReport(rows, height, { first, page, pages, scale }) {
     const { w, margin, pad } = REP;
@@ -2166,7 +2630,7 @@ function paintReport(rows, height, { first, page, pages, scale }) {
     const font = (size, weight = 600) => `${weight} ${size}px ${IMG.font}`;
     const bandH = first ? REP.band : REP.bandSmall;
     const inner = w - pad * 2;
-    const title = state.title || t("defaultTrip");
+    const { title, label } = reportDoc();
 
     ctx.fillStyle = IMG.page; ctx.fillRect(0, 0, w, height);
     ctx.save();
@@ -2178,12 +2642,12 @@ function paintReport(rows, height, { first, page, pages, scale }) {
     ctx.textAlign = "left";
     if (first) {
         ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.font = font(24);
-        ctx.fillText(`${t("appName")} · ${t("reportTitle")}`, pad, margin + 52);
+        ctx.fillText(`${t("appName")} · ${label}`, pad, margin + 52);
         ctx.fillStyle = "#fff"; ctx.font = font(44, 700);
         ctx.fillText(fitText(ctx, title, inner), pad, margin + 112);
     } else {
         ctx.fillStyle = "#fff"; ctx.font = font(24, 700);
-        ctx.fillText(fitText(ctx, `${title} · ${t("reportTitle")}`, inner), pad, margin + 46);
+        ctx.fillText(fitText(ctx, `${title} · ${label}`, inner), pad, margin + 46);
     }
     let y = margin + bandH + 24;
     rows.forEach(row => { row.draw(ctx, y); y += row.h; });
@@ -2274,12 +2738,24 @@ function showReportPreview() {
     box.replaceChildren(...(reportFormat === "pdf" ? reportCache.pages() : [reportCache.long()]));
 }
 
-async function openReport() {
+// What the viewer is showing: the trip's full report, or the tentative plan.
+let reportKind = "trip";
+function reportDoc() {
+    return reportKind === "plan"
+        ? { title: plan.name || t("defaultTrip"), label: t("planTentativeTitle"), desc: t("planDownloadDesc"), file: plan.name, suffix: "tentative" }
+        : { title: state.title || t("defaultTrip"), label: t("reportTitle"), desc: t("reportDesc"), file: state.title, suffix: "report" };
+}
+
+async function openReport(kind = reportKind) {
+    reportKind = kind;
+    const doc = reportDoc();
+    $("reportTitle").textContent = doc.label;
+    $("reportDialog").querySelector(".report-head p").textContent = doc.desc;
     if (!$("reportDialog").open) $("reportDialog").showModal();
     $("reportLoading").classList.remove("hidden");
     $("reportPages").replaceChildren();
     try { await document.fonts.load(`600 30px ${IMG.font}`); } catch (_) { /* fall back to the system font */ }
-    const rows = buildReportRows();
+    const rows = kind === "plan" ? buildPlanRows() : buildReportRows();
     // Paint lazily: only the version being looked at or saved is drawn.
     let long = null, pages = null;
     reportCache = { long: () => long || (long = reportLong(rows)), pages: () => pages || (pages = reportPages(rows)) };
@@ -2292,25 +2768,26 @@ async function downloadReport() {
     const btn = $("reportDownloadBtn");
     btn.disabled = true;
     try {
-        const slug = (state.title || "splitbill").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "splitbill";
+        const doc = reportDoc();
+        const slug = `${(doc.file || "splitbill").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "splitbill"}-${doc.suffix}`;
         if (reportFormat === "pdf") {
             const images = [];
             for (const c of reportCache.pages()) {
                 const blob = await canvasBlob(c, "image/jpeg", 0.88);
                 images.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: c.width, h: c.height });
             }
-            saveBlob(buildPdf(images), `${slug}-report.pdf`);
+            saveBlob(buildPdf(images), `${slug}.pdf`);
         } else {
             const blob = await canvasBlob(reportCache.long(), `image/${reportFormat}`, 0.92);
-            if (blob) saveBlob(blob, `${slug}-report.${reportFormat === "jpeg" ? "jpg" : "png"}`);
+            if (blob) saveBlob(blob, `${slug}.${reportFormat === "jpeg" ? "jpg" : "png"}`);
         }
     } finally {
         btn.disabled = false;
     }
 }
 
-$("reportBtn").addEventListener("click", openReport);
-$("reportBtnSummary").addEventListener("click", openReport);
+$("reportBtn").addEventListener("click", () => openReport("trip"));
+$("reportBtnSummary").addEventListener("click", () => openReport("trip"));
 $("reportCloseBtn").addEventListener("click", () => $("reportDialog").close());
 $("reportDialog").addEventListener("close", () => { reportCache = null; $("reportPages").replaceChildren(); });
 $("reportDownloadBtn").addEventListener("click", downloadReport);
