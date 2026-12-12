@@ -172,6 +172,10 @@
                     <div id="spendLegend" class="spend-legend"></div>
                 </div>
             </section>
+
+            <div class="report-cta hidden" id="reportCta">
+                <button type="button" class="btn" id="reportBtn"><span class="ico ico-money" aria-hidden="true"></span><span data-i18n="reportBtn"></span></button>
+            </div>
         </section>
 
         <!-- 2. Individual expenses record -->
@@ -284,6 +288,29 @@
                 <button type="button" class="btn ghost" id="exportCancelBtn" data-i18n="close"></button>
                 <button type="button" class="btn" id="exportDownloadBtn" data-i18n="download"></button>
             </div>
+        </div>
+    </dialog>
+
+    <!-- Full report (shared expenses, pie, individual, cash in/out, summary) -->
+    <dialog id="reportDialog" class="report-dialog" aria-labelledby="reportTitle">
+        <div class="report-shell">
+            <div class="report-head">
+                <div>
+                    <h2 id="reportTitle" data-i18n="reportTitle"></h2>
+                    <p class="muted small-text" data-i18n="reportDesc"></p>
+                </div>
+                <div class="report-actions">
+                    <div class="seg" id="reportFormat" role="group" data-i18n-aria="exportFormat">
+                        <button type="button" data-format="png" class="active">PNG</button>
+                        <button type="button" data-format="jpeg">JPG</button>
+                        <button type="button" data-format="pdf">PDF</button>
+                    </div>
+                    <button type="button" class="btn ghost" id="reportCloseBtn" data-i18n="close"></button>
+                    <button type="button" class="btn" id="reportDownloadBtn" data-i18n="download"></button>
+                </div>
+            </div>
+            <p class="muted hidden" id="reportLoading" aria-live="polite"><span class="spinner"></span> <span data-i18n="reportMaking"></span></p>
+            <div class="report-pages" id="reportPages"></div>
         </div>
     </dialog>
 

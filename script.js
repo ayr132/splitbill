@@ -92,6 +92,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
     }
     if (aiData && $("aiDialog").open) renderAiPreview();
     if ($("exportDialog").open) openExport();
+    if ($("reportDialog").open) openReport();
     // Re-translate any error message that's currently on screen.
     setDialogError(dialogErrorState.key, dialogErrorState.vars);
     aiError(aiErrorState.key, aiErrorState.vars);
@@ -241,6 +242,7 @@ function renderSpend() {
         .sort((a, b) => (order.get(a.exp.payer) ?? 1e9) - (order.get(b.exp.payer) ?? 1e9));
     const total = spendSlices.reduce((a, s) => a + s.total, 0);
     $("spendCard").classList.toggle("hidden", !total);
+    $("reportCta").classList.toggle("hidden", !state.expenses.length || !state.people.length);
     hidePieTip();
     if (!total) return;
 
@@ -1295,6 +1297,477 @@ $("exportFormat").addEventListener("click", e => {
     if (!b) return;
     exportFormat = b.dataset.format;
     $("exportFormat").querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+});
+
+// ================= Full report (image / PDF) =================
+// The report is laid out once as a list of rows, then painted either as one long image (PNG/JPG)
+// or split into A4 pages (PDF). Like the owed-amounts export it is drawn on a canvas in the light
+// theme and needs no library; the PDF is assembled by hand from one JPEG per page.
+const REP = { w: 1080, pageH: 1527, margin: 32, pad: 64, band: 150, bandSmall: 72, footer: 72, box: "#f7f5fc" };
+let reportFormat = "png";
+let reportCache = null;   // { long, pages } canvases for the current open report
+
+function buildReportRows() {
+    const r = lastResult;
+    const people = state.people;
+    const { pad } = REP;
+    const inner = REP.w - pad * 2;
+    const rows = [];
+    const add = (h, draw, opts = {}) => rows.push({ h, draw, ...opts });
+    const gap = h => add(h, () => {}, { spacer: true });
+    const font = (size, weight = 600) => `${weight} ${size}px ${IMG.font}`;
+    const plain = html => String(html).replace(/<[^>]+>/g, "");
+    const measure = document.createElement("canvas").getContext("2d");
+    const right = (ctx, text, x, y) => { ctx.textAlign = "right"; ctx.fillText(text, x, y); ctx.textAlign = "left"; };
+    const netColor = c => (c > 0 ? IMG.pos : c < 0 ? IMG.neg : IMG.muted);
+    const who = id => person(id) || { name: t("removed"), color: "#cccccc" };
+
+    // A coloured name pill, like in the app. Returns its width.
+    const pillWidth = (name, max = 400) => { measure.font = font(22); return Math.min(measure.measureText(name).width, max) + 28; };
+    const drawPill = (ctx, x, yc, p, max = 400) => {
+        ctx.font = font(22);
+        const w = pillWidth(p.name, max);
+        ctx.fillStyle = p.color; roundRect(ctx, x, yc - 18, w, 36, 18); ctx.fill();
+        ctx.fillStyle = IMG.text; ctx.fillText(fitText(ctx, p.name, max), x + 14, yc + 8);
+        return w;
+    };
+    const drawBadge = (ctx, cents, xRight, yc) => {
+        const text = cents > 0 ? t("getsBack", { amt: moneyText(cents) }) : cents < 0 ? t("owes", { amt: moneyText(-cents) }) : t("allSquare");
+        ctx.font = font(22, 700);
+        const w = ctx.measureText(text).width + 36;
+        ctx.fillStyle = cents > 0 ? IMG.posBg : cents < 0 ? IMG.negBg : IMG.soft;
+        roundRect(ctx, xRight - w, yc - 20, w, 40, 20); ctx.fill();
+        ctx.fillStyle = netColor(cents); ctx.fillText(text, xRight - w + 18, yc + 8);
+    };
+    const rule = (opts = {}) => add(2, (ctx, y) => { ctx.fillStyle = IMG.line; ctx.fillRect(pad, y, inner, 2); }, opts);
+
+    const section = (title, desc) => add(desc ? 112 : 80, (ctx, y) => {
+        ctx.fillStyle = IMG.bar; roundRect(ctx, pad, y + 22, 8, 36, 4); ctx.fill();
+        ctx.font = font(34, 700); ctx.fillStyle = IMG.text;
+        ctx.fillText(fitText(ctx, title, inner - 24), pad + 24, y + 52);
+        if (desc) { ctx.font = font(21, 500); ctx.fillStyle = IMG.muted; ctx.fillText(fitText(ctx, plain(desc), inner), pad, y + 92); }
+    }, { keep: true });
+    const subHead = title => add(60, (ctx, y) => {
+        ctx.font = font(27, 700); ctx.fillStyle = IMG.text; ctx.fillText(fitText(ctx, title, inner), pad, y + 40);
+    }, { keep: true });
+
+    // Simple table. cols: [{ w: fraction of width, right: bool }]. A cell is a string,
+    // { pill: personId }, or { text, color }.
+    const table = (cols, head, body, foot) => {
+        let x = pad;
+        const xs = cols.map(c => { const at = x; x += c.w * inner; return at; });
+        const cell = (ctx, v, k, y, weight) => {
+            const c = cols[k], w = c.w * inner, base = xs[k];
+            if (v && v.pill) { drawPill(ctx, base, y - 8, who(v.pill), w - 40); return; }
+            const text = typeof v === "object" && v ? v.text : String(v ?? "");
+            ctx.font = font(24, weight);
+            ctx.fillStyle = (v && v.color) || IMG.text;
+            const fitted = fitText(ctx, text, w - 16);
+            if (c.right) right(ctx, fitted, base + w, y); else ctx.fillText(fitted, base, y);
+        };
+        add(46, (ctx, y) => head.forEach((h, k) => {
+            const c = cols[k], w = c.w * inner;
+            ctx.font = font(20); ctx.fillStyle = IMG.muted;
+            const fitted = fitText(ctx, h, w - 12);
+            if (c.right) right(ctx, fitted, xs[k] + w, y + 30); else ctx.fillText(fitted, xs[k], y + 30);
+        }), { keep: true });
+        rule({ keep: true });
+        body.forEach(cells => add(52, (ctx, y) => cells.forEach((v, k) => cell(ctx, v, k, y + 34, 500))));
+        if (foot) {
+            rule();
+            add(56, (ctx, y) => foot.forEach((v, k) => cell(ctx, v, k, y + 38, 700)));
+        }
+    };
+    const moneyCellV = (c, color) => ({ text: moneyText(c), color: c === 0 ? IMG.muted : color || IMG.text });
+
+    // ---- Overview tiles ----
+    add(132, (ctx, y) => {
+        const tiles = [[t("reportSpent"), moneyText(r.grandTotal)], [t("reportPeople"), String(people.length)], [t("reportBills"), String(state.expenses.length)]];
+        const tw = (inner - 32) / 3;
+        tiles.forEach(([label, value], k) => {
+            const x = pad + k * (tw + 16);
+            ctx.fillStyle = IMG.soft; roundRect(ctx, x, y + 8, tw, 104, 22); ctx.fill();
+            ctx.font = font(20); ctx.fillStyle = IMG.muted; ctx.fillText(fitText(ctx, label, tw - 40), x + 22, y + 44);
+            ctx.font = font(34, 700); ctx.fillStyle = IMG.text; ctx.fillText(fitText(ctx, value, tw - 40), x + 22, y + 92);
+        });
+    });
+    gap(16);
+
+    // ---- 1. Shared expenses ----
+    section(t("sharedTitle"), t("sharedDesc"));
+    state.expenses.forEach(exp => {
+        const b = r.perExpense.get(exp.id);
+        const sharers = people.filter(p => b.shares.get(p.id) > 0);
+        const splitText = exp.mode === "itemized" ? t("splitItems")
+            : (sharers.length === people.length ? t("splitEveryone") : t("splitN", { n: sharers.length }));
+
+        // Lay the share chips out into lines that fit the box.
+        const boxPad = 24, maxLine = inner - boxPad * 2;
+        const lines = [[]];
+        let lineW = 0;
+        sharers.forEach(p => {
+            measure.font = font(22, 500);
+            const w = pillWidth(p.name, 260) + 8 + measure.measureText(moneyText(b.shares.get(p.id))).width;
+            if (lineW && lineW + w > maxLine) { lines.push([]); lineW = 0; }
+            lines[lines.length - 1].push({ p, w });
+            lineW += w + 22;
+        });
+        const boxH = 20 + 48 + 44 + lines.length * 48 + 14;
+        add(boxH + 14, (ctx, y) => {
+            ctx.fillStyle = REP.box; roundRect(ctx, pad, y, inner, boxH, 24); ctx.fill();
+            ctx.strokeStyle = IMG.line; ctx.lineWidth = 2; ctx.stroke();
+            const x0 = pad + boxPad;
+            ctx.font = font(28, 700);
+            const amt = moneyText(b.total);
+            const amtW = ctx.measureText(amt).width;
+            ctx.fillStyle = IMG.text; ctx.font = font(30, 700);
+            ctx.fillText(fitText(ctx, exp.name, maxLine - amtW - 40), x0, y + 58);
+            ctx.font = font(28, 700); right(ctx, amt, pad + inner - boxPad, y + 58);
+            // paid by [pill] · split text
+            ctx.font = font(21, 500); ctx.fillStyle = IMG.muted;
+            const lead = t("paidBy");
+            ctx.fillText(lead, x0, y + 104);
+            let x = x0 + ctx.measureText(lead).width + 10;
+            x += drawPill(ctx, x, y + 96, who(exp.payer), 240) + 10;
+            ctx.font = font(21, 500); ctx.fillStyle = IMG.muted;
+            ctx.fillText(fitText(ctx, `· ${splitText}`, pad + inner - boxPad - x), x, y + 104);
+            lines.forEach((line, li) => {
+                let cx = x0;
+                const yc = y + 112 + 30 + li * 48;
+                line.forEach(({ p, w }) => {
+                    const pw = drawPill(ctx, cx, yc, p, 260);
+                    ctx.font = font(22, 500); ctx.fillStyle = IMG.text;
+                    ctx.fillText(moneyText(b.shares.get(p.id)), cx + pw + 8, yc + 8);
+                    cx += w + 22;
+                });
+            });
+        });
+        if (exp.mode === "itemized" && exp.items.length) {
+            exp.items.forEach(it => {
+                const ids = it.people.filter(id => person(id));
+                const whoText = ids.length === people.length && people.length > 1 ? t("everyone")
+                    : (ids.map(id => person(id).name).join(", ") || t("noOnePayerCovers"));
+                add(40, (ctx, y) => {
+                    const x0 = pad + 24;
+                    ctx.font = font(21, 600); ctx.fillStyle = IMG.text;
+                    ctx.fillText(fitText(ctx, it.name || t("defaultItem"), inner * 0.34), x0, y + 27);
+                    ctx.font = font(20, 500); ctx.fillStyle = IMG.muted;
+                    ctx.fillText(fitText(ctx, whoText, inner * 0.44), x0 + inner * 0.36, y + 27);
+                    ctx.font = font(21, 600); ctx.fillStyle = IMG.text;
+                    right(ctx, moneyText(toCents(it.price)), pad + inner - 24, y + 27);
+                });
+            });
+            gap(10);
+        }
+        gap(12);
+    });
+    rule();
+    add(60, (ctx, y) => {
+        ctx.font = font(28, 700); ctx.fillStyle = IMG.text;
+        ctx.fillText(t("total"), pad, y + 42); right(ctx, moneyText(r.grandTotal), pad + inner, y + 42);
+    });
+    gap(28);
+
+    // ---- Where the money went ----
+    const order = new Map(people.map((p, i) => [p.id, i]));
+    const slices = state.expenses
+        .map(exp => ({ exp, total: r.perExpense.get(exp.id).total, payer: who(exp.payer) }))
+        .filter(s => s.total > 0)
+        .sort((a, b) => (order.get(a.exp.payer) ?? 1e9) - (order.get(b.exp.payer) ?? 1e9));
+    const spendTotal = slices.reduce((a, s) => a + s.total, 0);
+    if (spendTotal) {
+        section(t("spendTitle"));
+        add(420, (ctx, y) => {
+            const cx = REP.w / 2, cy = y + 205, rad = 185;
+            let angle = -Math.PI / 2;
+            slices.forEach(s => {
+                const end = angle + (s.total / spendTotal) * Math.PI * 2;
+                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, rad, angle, end); ctx.closePath();
+                ctx.fillStyle = s.payer.color; ctx.fill();
+                if (slices.length > 1) { ctx.strokeStyle = IMG.text; ctx.lineWidth = 2.5; ctx.stroke(); }
+                angle = end;
+            });
+        });
+        const groups = [];
+        slices.forEach(s => {
+            let g = groups.find(x => x.key === s.exp.payer);
+            if (!g) groups.push(g = { key: s.exp.payer, payer: s.payer, sum: 0, items: [] });
+            g.sum += s.total; g.items.push(s);
+        });
+        groups.forEach(g => {
+            add(56, (ctx, y) => {
+                const w = drawPill(ctx, pad, y + 30, g.payer, 300);
+                ctx.font = font(21, 500); ctx.fillStyle = IMG.muted;
+                ctx.fillText(t("spendPaidShare", { amt: moneyText(g.sum), pct: pct(g.sum, spendTotal) }), pad + w + 12, y + 38);
+            }, { keep: true });
+            g.items.forEach(s => add(42, (ctx, y) => {
+                ctx.fillStyle = s.payer.color; roundRect(ctx, pad + 18, y + 13, 16, 16, 5); ctx.fill();
+                ctx.font = font(23, 600); ctx.fillStyle = IMG.text;
+                ctx.fillText(fitText(ctx, s.exp.name, inner * 0.6), pad + 48, y + 29);
+                right(ctx, moneyText(s.total), pad + inner - 110, y + 29);
+                ctx.font = font(21, 500); ctx.fillStyle = IMG.muted;
+                right(ctx, pct(s.total, spendTotal), pad + inner, y + 29);
+            }));
+            gap(8);
+        });
+        rule();
+        add(58, (ctx, y) => {
+            ctx.font = font(25, 700); ctx.fillStyle = IMG.text;
+            ctx.fillText(t("total"), pad, y + 40);
+            right(ctx, moneyText(spendTotal), pad + inner - 110, y + 40);
+            right(ctx, "100%", pad + inner, y + 40);
+        });
+        gap(28);
+    }
+
+    // Name + net badge heading used by the per-person tables.
+    const personHead = (p, cents) => add(70, (ctx, y) => {
+        ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(pad + 14, y + 38, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.font = font(30, 700); ctx.fillStyle = IMG.text;
+        ctx.fillText(fitText(ctx, p.name, inner * 0.5), pad + 40, y + 49);
+        drawBadge(ctx, cents, pad + inner, y + 38);
+    }, { keep: true });
+
+    // ---- 2. Individual expenses ----
+    section(t("individualTitle"), t("individualDesc"));
+    people.forEach((p, i) => {
+        personHead(p, r.net[i]);
+        const body = [];
+        state.expenses.forEach(exp => {
+            const b = r.perExpense.get(exp.id);
+            const share = b.shares.get(p.id) || 0;
+            const paid = exp.payer === p.id ? b.total : 0;
+            if (share || paid) body.push([exp.name, moneyCellV(share), moneyCellV(paid)]);
+        });
+        if (!body.length) body.push([{ text: t("notInAny"), color: IMG.muted }, "", ""]);
+        table([{ w: 0.56 }, { w: 0.22, right: true }, { w: 0.22, right: true }],
+            [t("thItem"), t("thShare"), t("thPaid")], body,
+            [t("total"), moneyText(r.spent[i]), moneyText(r.paid[i])]);
+        gap(30);
+    });
+
+    // ---- 3. Cash in / cash out ----
+    if (people.length >= 2) {
+        section(t("flowTitle"));
+        people.forEach((p, i) => {
+            let inSum = 0, outSum = 0;
+            const body = [];
+            people.forEach((q, j) => {
+                if (i === j) return;
+                const n = r.matrix[j][i] - r.matrix[i][j];
+                const cin = n > 0 ? n : 0, cout = n < 0 ? n : 0;
+                inSum += cin; outSum += cout;
+                body.push([{ pill: q.id }, moneyCellV(cin, IMG.pos), moneyCellV(cout, IMG.neg)]);
+            });
+            const flow = inSum + outSum;
+            const balanced = flow === r.net[i];
+            personHead(p, flow);
+            table([{ w: 0.5 }, { w: 0.25, right: true }, { w: 0.25, right: true }],
+                ["", t("cashIn"), t("cashOut")], body,
+                [t("sum"), moneyText(inSum), moneyText(outSum)]);
+            add(40, (ctx, y) => {
+                ctx.font = font(20, 600); ctx.fillStyle = balanced ? IMG.pos : IMG.neg;
+                ctx.fillText(t(balanced ? "balancedOk" : "balancedBad"), pad, y + 26);
+            });
+            gap(26);
+        });
+    }
+
+    // ---- 4. Summary ----
+    section(t("summaryTitle"), t("summaryDesc"));
+    table([{ w: 0.5 }, { w: 0.27 }, { w: 0.23, right: true }],
+        [t("thBillWhat"), t("thBillPayer"), t("thAmount")],
+        state.expenses.map(exp => [exp.name, { pill: exp.payer }, moneyText(r.perExpense.get(exp.id).total)]),
+        [t("total"), "", moneyText(r.grandTotal)]);
+    gap(30);
+    table([{ w: 0.34 }, { w: 0.22, right: true }, { w: 0.22, right: true }, { w: 0.22, right: true }],
+        [t("thName"), t("thActual"), t("thUpfront"), t("thBalance")],
+        people.map((p, i) => [{ pill: p.id }, moneyText(r.spent[i]), moneyText(r.paid[i]), { text: moneyText(r.net[i]), color: netColor(r.net[i]) }]),
+        [t("total"), moneyText(r.spent.reduce((a, b) => a + b, 0)), moneyText(r.paid.reduce((a, b) => a + b, 0)), ""]);
+    gap(30);
+
+    subHead(t("imgSettle"));
+    if (!r.simplified.length) {
+        add(56, (ctx, y) => { ctx.font = font(24, 500); ctx.fillStyle = IMG.muted; ctx.fillText(t("imgNothing"), pad, y + 36); });
+    }
+    r.simplified.forEach(x => add(70, (ctx, y) => {
+        ctx.fillStyle = IMG.soft; roundRect(ctx, pad, y + 6, inner, 58, 29); ctx.fill();
+        let cx = pad + 18;
+        cx += drawPill(ctx, cx, y + 35, who(x.from), 300) + 14;
+        ctx.font = font(22, 500); ctx.fillStyle = IMG.muted;
+        ctx.fillText(t("pays"), cx, y + 43);
+        cx += ctx.measureText(t("pays")).width + 14;
+        drawPill(ctx, cx, y + 35, who(x.to), 300);
+        ctx.font = font(28, 700); ctx.fillStyle = IMG.text;
+        right(ctx, moneyText(x.amount), pad + inner - 24, y + 45);
+    }));
+    return rows;
+}
+
+// Paints one canvas: page background, card, header band, the given rows and a footer.
+function paintReport(rows, height, { first, page, pages, scale }) {
+    const { w, margin, pad } = REP;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    const font = (size, weight = 600) => `${weight} ${size}px ${IMG.font}`;
+    const bandH = first ? REP.band : REP.bandSmall;
+    const inner = w - pad * 2;
+    const title = state.title || t("defaultTrip");
+
+    ctx.fillStyle = IMG.page; ctx.fillRect(0, 0, w, height);
+    ctx.save();
+    roundRect(ctx, margin, margin, w - margin * 2, height - margin * 2, 36);
+    ctx.fillStyle = IMG.card; ctx.fill();
+    ctx.clip();
+    ctx.fillStyle = IMG.bar; ctx.fillRect(margin, margin, w - margin * 2, bandH);
+    ctx.restore();
+    ctx.textAlign = "left";
+    if (first) {
+        ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.font = font(24);
+        ctx.fillText(`${t("appName")} · ${t("reportTitle")}`, pad, margin + 52);
+        ctx.fillStyle = "#fff"; ctx.font = font(44, 700);
+        ctx.fillText(fitText(ctx, title, inner), pad, margin + 112);
+    } else {
+        ctx.fillStyle = "#fff"; ctx.font = font(24, 700);
+        ctx.fillText(fitText(ctx, `${title} · ${t("reportTitle")}`, inner), pad, margin + 46);
+    }
+    let y = margin + bandH + 24;
+    rows.forEach(row => { row.draw(ctx, y); y += row.h; });
+
+    ctx.font = font(20, 500); ctx.fillStyle = IMG.muted;
+    const locale = window.I18n.getLang() === "ms" ? "ms-MY" : "en-GB";
+    ctx.fillText(new Date().toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" }), pad, height - margin - 30);
+    if (pages > 1) {
+        ctx.textAlign = "right";
+        ctx.fillText(t("reportPage", { n: page, total: pages }), w - pad, height - margin - 30);
+        ctx.textAlign = "left";
+    }
+    return canvas;
+}
+
+function reportLong(rows) {
+    const body = rows.reduce((a, row) => a + row.h, 0);
+    const h = REP.margin * 2 + REP.band + 24 + body + REP.footer;
+    return paintReport(rows, h, { first: true, page: 1, pages: 1, scale: Math.min(2, 30000 / h) });
+}
+
+// Splits rows into A4 pages; a row marked keep stays on the same page as the row after it.
+function reportPages(rows) {
+    const cap = first => REP.pageH - REP.margin * 2 - (first ? REP.band : REP.bandSmall) - 24 - REP.footer;
+    const pages = [[]];
+    let used = 0;
+    rows.forEach((row, i) => {
+        const page = pages[pages.length - 1];
+        if (!page.length && row.spacer) return;
+        let need = row.h;
+        for (let j = i; rows[j].keep && j + 1 < rows.length; j++) need += rows[j + 1].h;
+        if (page.length && used + need > cap(pages.length === 1)) {
+            pages.push([]);
+            used = 0;
+            if (row.spacer) return;
+        }
+        pages[pages.length - 1].push(row);
+        used += row.h;
+    });
+    return pages.map((p, k) => paintReport(p, REP.pageH, { first: k === 0, page: k + 1, pages: pages.length, scale: 2 }));
+}
+
+// Minimal PDF: one A4 page per JPEG image.
+function buildPdf(images) {
+    const enc = new TextEncoder();
+    const parts = [], offsets = [];
+    let len = 0;
+    const push = x => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); len += b.length; };
+    const obj = (id, body) => { offsets[id] = len; push(`${id} 0 obj\n${body}\nendobj\n`); };
+    const W = 595.28, H = 841.89;
+    push("%PDF-1.4\n");
+    push(new Uint8Array([37, 226, 227, 207, 211, 10]));
+    obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    obj(2, `<< /Type /Pages /Kids [${images.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] /Count ${images.length} >>`);
+    images.forEach((im, i) => {
+        const p = 3 + i * 3;
+        obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`);
+        const draw = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+        obj(p + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+        offsets[p + 2] = len;
+        push(`${p + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`);
+        push(im.bytes);
+        push("\nendstream\nendobj\n");
+    });
+    const count = 3 + images.length * 3;
+    const xref = len;
+    let tail = `xref\n0 ${count}\n0000000000 65535 f \n`;
+    for (let i = 1; i < count; i++) tail += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+    push(`${tail}trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Blob(parts, { type: "application/pdf" });
+}
+
+const canvasBlob = (canvas, type, quality) => new Promise(res => canvas.toBlob(res, type, quality));
+
+function saveBlob(blob, filename) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function showReportPreview() {
+    if (!reportCache) return;
+    const box = $("reportPages");
+    box.replaceChildren(...(reportFormat === "pdf" ? reportCache.pages() : [reportCache.long()]));
+}
+
+async function openReport() {
+    if (!$("reportDialog").open) $("reportDialog").showModal();
+    $("reportLoading").classList.remove("hidden");
+    $("reportPages").replaceChildren();
+    try { await document.fonts.load(`600 30px ${IMG.font}`); } catch (_) { /* fall back to the system font */ }
+    const rows = buildReportRows();
+    // Paint lazily: only the version being looked at or saved is drawn.
+    let long = null, pages = null;
+    reportCache = { long: () => long || (long = reportLong(rows)), pages: () => pages || (pages = reportPages(rows)) };
+    $("reportLoading").classList.add("hidden");
+    showReportPreview();
+}
+
+async function downloadReport() {
+    if (!reportCache) return;
+    const btn = $("reportDownloadBtn");
+    btn.disabled = true;
+    try {
+        const slug = (state.title || "splitbill").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "splitbill";
+        if (reportFormat === "pdf") {
+            const images = [];
+            for (const c of reportCache.pages()) {
+                const blob = await canvasBlob(c, "image/jpeg", 0.88);
+                images.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: c.width, h: c.height });
+            }
+            saveBlob(buildPdf(images), `${slug}-report.pdf`);
+        } else {
+            const blob = await canvasBlob(reportCache.long(), `image/${reportFormat}`, 0.92);
+            if (blob) saveBlob(blob, `${slug}-report.${reportFormat === "jpeg" ? "jpg" : "png"}`);
+        }
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+$("reportBtn").addEventListener("click", openReport);
+$("reportCloseBtn").addEventListener("click", () => $("reportDialog").close());
+$("reportDialog").addEventListener("close", () => { reportCache = null; $("reportPages").replaceChildren(); });
+$("reportDownloadBtn").addEventListener("click", downloadReport);
+$("reportFormat").addEventListener("click", e => {
+    const b = e.target.closest("[data-format]");
+    if (!b) return;
+    reportFormat = b.dataset.format;
+    $("reportFormat").querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+    showReportPreview();
 });
 
 // ================= Init =================

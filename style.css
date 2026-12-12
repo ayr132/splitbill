@@ -822,6 +822,30 @@ button:not(.glass-btn):not(.name-btn):not(.remove-btn):active:not(:disabled), .f
 #exportDialog select { width: 100%; }
 .export-preview { width: 100%; height: auto; border-radius: 16px; box-shadow: var(--raise); max-height: 55vh; object-fit: contain; background: var(--soft); }
 
+/* ---------- Full report ---------- */
+.report-cta { display: flex; justify-content: center; margin: 4px 0 24px; }
+.report-dialog { width: min(920px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: hidden; }
+.report-shell { display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 24px; max-height: calc(100vh - 24px); box-sizing: border-box; }
+.report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+.report-head h2 { text-align: left; margin: 0 0 4px; }
+.report-head p { margin: 0; }
+.report-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.report-pages {
+    flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 16px;
+    background: var(--soft); border-radius: 18px; padding: 16px;
+}
+.report-pages canvas { width: 100%; max-width: 760px; height: auto; border-radius: 12px; box-shadow: var(--raise); }
+.report-pages:empty { display: none; }
+@media (max-width: 560px) {
+    .report-shell { padding: 16px; }
+    .report-head h2 { text-align: center; }
+    .report-head > div:first-child { text-align: center; width: 100%; }
+    .report-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+    .report-actions .seg { grid-column: 1 / -1; display: flex; }
+    .report-actions .seg button { flex: 1; }
+    .report-pages { padding: 8px; }
+}
+
 @media (max-width: 620px) {
     .spend-body { grid-template-columns: 1fr; }
     .pie-wrap { max-width: 240px; margin: 0 auto; width: 100%; }
