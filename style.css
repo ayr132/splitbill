@@ -393,6 +393,15 @@ td.neg { color: var(--neg); font-weight: 700; }
 .pair-detail .pair-result { margin: 8px 0 0; font-weight: 700; }
 .pair-result.pos { color: var(--pos, #2f7d4f); }
 .pair-result.neg { color: var(--neg, #a5531a); }
+@media (max-width: 560px) {
+    /* Names and amount on the first line, a full-width tap target under them */
+    #pairwiseList li { row-gap: 8px; }
+    #pairwiseList [data-pair] { flex-basis: 100%; padding: 9px 12px; font-size: 0.9rem; text-align: center; }
+    .pair-detail { padding: 10px; }
+    .pair-detail table { font-size: 0.88rem; }
+    .pair-detail th, .pair-detail td { padding-left: 4px; padding-right: 4px; }
+    .pair-detail .pill { white-space: nowrap; }
+}
 .transfers { list-style: none; padding: 0; margin: 0; }
 .transfers li {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
