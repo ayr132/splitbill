@@ -1641,7 +1641,7 @@ function buildReportRows() {
     if (!r.pairwise.length) {
         add(56, (ctx, y) => { ctx.font = font(24, 500); ctx.fillStyle = IMG.muted; ctx.fillText(t("imgNothing"), pad, y + 36); });
     }
-    r.pairwise.forEach(x => add(70, (ctx, y) => {
+    const transferRow = (x, opts) => add(70, (ctx, y) => {
         ctx.fillStyle = IMG.soft; roundRect(ctx, pad, y + 6, inner, 58, 29); ctx.fill();
         let cx = pad + 18;
         cx += drawPill(ctx, cx, y + 35, who(x.from), 300) + 14;
@@ -1651,7 +1651,53 @@ function buildReportRows() {
         drawPill(ctx, cx, y + 35, who(x.to), 300);
         ctx.font = font(28, 700); ctx.fillStyle = IMG.text;
         right(ctx, moneyText(x.amount), pad + inner - 24, y + 45);
-    }));
+    }, opts);
+    r.pairwise.forEach(x => transferRow(x));
+
+    // ---- Pair by pair details: the bills behind each transfer ----
+    if (r.pairwise.length) {
+        gap(30);
+        section(t("pairTitle"), t("pairDesc"));
+        const signedText = c => `${c > 0 ? "+" : ""}${moneyText(c)}`;
+        const x0 = pad + 24, w0 = inner - 48;
+        const cols = [x0, x0 + w0 * 0.5];
+        for (const x of r.pairwise) {
+            const a = who(x.from), b = who(x.to);
+            const { lines, total } = pairLines(x.from, x.to);
+            transferRow(x, { keep: true });
+            add(40, (ctx, y) => {
+                ctx.font = font(19, 500); ctx.fillStyle = IMG.muted;
+                ctx.fillText(fitText(ctx, t("pairHint", { a: a.name, b: b.name }), w0), x0, y + 28);
+            }, { keep: true });
+            add(38, (ctx, y) => {
+                ctx.font = font(19); ctx.fillStyle = IMG.muted;
+                ctx.fillText(t("thItem"), cols[0], y + 26);
+                ctx.fillText(t("thBillPayer"), cols[1], y + 26);
+                right(ctx, t("thAmount"), x0 + w0, y + 26);
+            }, { keep: true });
+            add(2, (ctx, y) => { ctx.fillStyle = IMG.line; ctx.fillRect(x0, y, w0, 2); }, { keep: true });
+            lines.forEach(l => add(46, (ctx, y) => {
+                ctx.font = font(22, 500); ctx.fillStyle = IMG.text;
+                ctx.fillText(fitText(ctx, l.exp.name, w0 * 0.48), cols[0], y + 31);
+                drawPill(ctx, cols[1], y + 23, who(l.exp.payer), w0 * 0.25);
+                ctx.font = font(22, 600); ctx.fillStyle = netColor(l.amount);
+                right(ctx, signedText(l.amount), x0 + w0, y + 31);
+            }));
+            add(2, (ctx, y) => { ctx.fillStyle = IMG.line; ctx.fillRect(x0, y, w0, 2); }, { keep: true });
+            add(50, (ctx, y) => {
+                ctx.font = font(23, 700); ctx.fillStyle = IMG.text;
+                ctx.fillText(t("total"), cols[0], y + 34);
+                ctx.fillStyle = netColor(total);
+                right(ctx, signedText(total), x0 + w0, y + 34);
+            }, { keep: true });
+            add(42, (ctx, y) => {
+                const vars = { a: a.name, b: b.name, amt: moneyText(Math.abs(total)) };
+                ctx.font = font(22, 700); ctx.fillStyle = netColor(total);
+                ctx.fillText(fitText(ctx, total < 0 ? t("pairPays", vars) : total > 0 ? t("pairGets", vars) : t("allSquare"), w0), cols[0], y + 28);
+            });
+            gap(26);
+        }
+    }
     return rows;
 }
 
