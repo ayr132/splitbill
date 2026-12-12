@@ -836,7 +836,13 @@ button:not(.glass-btn):not(.name-btn):not(.remove-btn):active:not(:disabled), .f
 }
 .report-pages canvas { width: 100%; max-width: 760px; height: auto; border-radius: 12px; box-shadow: var(--raise); }
 .report-pages:empty { display: none; }
+#reportBtn, #reportBtnSummary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 @media (max-width: 560px) {
+    /* Full-width, easy-to-tap report buttons */
+    .report-cta { margin: 4px 0 20px; }
+    .report-cta .btn { width: 100%; padding: 12px 18px; }
+    [data-panel="summary"] .head-actions { width: 100%; flex-direction: column; }
+    [data-panel="summary"] .head-actions .btn { width: 100%; padding: 12px 18px; }
     .report-shell { padding: 16px; }
     .report-head h2 { text-align: center; }
     .report-head > div:first-child { text-align: center; width: 100%; }
