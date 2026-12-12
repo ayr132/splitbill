@@ -99,26 +99,7 @@
             }
         }
 
-        // Fewest transfers: greedily match the biggest debtor with the biggest creditor.
-        const debtors = [], creditors = [];
-        net.forEach((n, i) => {
-            if (n < 0) debtors.push({ id: ids[i], amt: -n });
-            else if (n > 0) creditors.push({ id: ids[i], amt: n });
-        });
-        debtors.sort((a, b) => b.amt - a.amt);
-        creditors.sort((a, b) => b.amt - a.amt);
-        const simplified = [];
-        let d = 0, c = 0;
-        while (d < debtors.length && c < creditors.length) {
-            const amt = Math.min(debtors[d].amt, creditors[c].amt);
-            simplified.push({ from: debtors[d].id, to: creditors[c].id, amount: amt });
-            debtors[d].amt -= amt;
-            creditors[c].amt -= amt;
-            if (!debtors[d].amt) d++;
-            if (!creditors[c].amt) c++;
-        }
-
-        return { ids, idx, matrix, paid, spent, owes, owedTo, net, pairwise, simplified, perExpense, grandTotal };
+        return { ids, idx, matrix, paid, spent, owes, owedTo, net, pairwise, perExpense, grandTotal };
     }
 
     const api = { toCents, distribute, expenseBreakdown, compute };

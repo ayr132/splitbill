@@ -363,7 +363,7 @@ function renderOwe() {
     const people = state.people;
     if (people.length < 2) {
         $("oweMatrix").innerHTML = `<p class="muted">${t("needTwo")}</p>`;
-        $("simplifiedList").innerHTML = $("pairwiseList").innerHTML = "";
+        $("pairwiseList").innerHTML = "";
         $("flowList").innerHTML = "";
         $("exportImgBtn").disabled = true;
         return;
@@ -382,11 +382,18 @@ function renderOwe() {
     }<td class="self"></td></tr>`;
     $("oweMatrix").innerHTML = `<table class="matrix"><thead>${head}</thead><tbody>${body}${owedRow}${netRow}</tbody></table>`;
 
-    const transferList = list => list.length
-        ? list.map(x => `<li>${pill(x.from)} <span class="arrow">${t("pays")}</span> ${pill(x.to)} <span class="amt">${money(x.amount)}</span></li>`).join("")
+    $("pairwiseList").innerHTML = r.pairwise.length
+        ? r.pairwise.map(x => {
+            const key = `${x.from}|${x.to}`;
+            const open = openPairs.has(key);
+            return `<li>
+                ${pill(x.from)} <span class="arrow">${t("pays")}</span> ${pill(x.to)}
+                <span class="amt">${money(x.amount)}</span>
+                <button type="button" class="link-btn" data-pair="${esc(key)}" aria-expanded="${open}">${t(open ? "hideDetails" : "seeDetails")}</button>
+                <div class="pair-detail ${open ? "" : "hidden"}">${pairDetail(x.from, x.to)}</div>
+            </li>`;
+        }).join("")
         : `<li class="muted">${t("everyoneSquare")}</li>`;
-    $("simplifiedList").innerHTML = transferList(r.simplified);
-    $("pairwiseList").innerHTML = transferList(r.pairwise);
 
     // Cash in / cash out per person (pair-by-pair netting)
     $("flowList").innerHTML = people.map((p, i) => {
@@ -412,6 +419,48 @@ function renderOwe() {
         </article>`;
     }).join("");
 }
+
+// Bills behind one pair, from the left person's side: a bill the right person paid and the
+// left person shared counts as minus (left owes right); a bill the left person paid and the
+// right person shared counts as plus. The total is what is left after the two cancel out.
+const openPairs = new Set();
+
+function pairLines(a, b) {
+    const lines = [];
+    state.expenses.forEach(exp => {
+        const shares = lastResult.perExpense.get(exp.id).shares;
+        if (exp.payer === b && shares.get(a) > 0) lines.push({ exp, amount: -shares.get(a) });
+        else if (exp.payer === a && shares.get(b) > 0) lines.push({ exp, amount: shares.get(b) });
+    });
+    return { lines, total: lines.reduce((s, l) => s + l.amount, 0) };
+}
+
+function pairDetail(a, b) {
+    const { lines, total } = pairLines(a, b);
+    const signed = c => `<td class="num ${c > 0 ? "pos" : c < 0 ? "neg" : "zero"}">${c > 0 ? "+" : ""}${money(c)}</td>`;
+    const pa = person(a), pb = person(b);
+    const vars = { a: esc(pa.name), b: esc(pb.name), amt: money(Math.abs(total)) };
+    const result = total < 0 ? t("pairPays", vars) : total > 0 ? t("pairGets", vars) : t("allSquare");
+    return `
+        <p class="muted small-text">${t("pairHint", { a: esc(pa.name), b: esc(pb.name) })}</p>
+        <div class="table-scroll"><table>
+            <thead><tr><th>${t("thItem")}</th><th>${t("thBillPayer")}</th><th class="num">${t("thAmount")}</th></tr></thead>
+            <tbody>${lines.map(l => `<tr><td>${esc(l.exp.name)}</td><td>${pill(l.exp.payer)}</td>${signed(l.amount)}</tr>`).join("")}</tbody>
+            <tfoot><tr><td colspan="2">${t("total")}</td>${signed(total)}</tr></tfoot>
+        </table></div>
+        <p class="pair-result ${total < 0 ? "neg" : total > 0 ? "pos" : ""}">${result}</p>`;
+}
+
+$("pairwiseList").addEventListener("click", e => {
+    const btn = e.target.closest("[data-pair]");
+    if (!btn) return;
+    const key = btn.dataset.pair;
+    const open = !openPairs.has(key);
+    open ? openPairs.add(key) : openPairs.delete(key);
+    btn.setAttribute("aria-expanded", open);
+    btn.textContent = t(open ? "hideDetails" : "seeDetails");
+    btn.nextElementSibling.classList.toggle("hidden", !open);
+});
 
 // ---------- 4. Summary ----------
 function renderSummary() {
@@ -454,8 +503,8 @@ function settleUpText() {
         name: exp.name, amt: fmt(r.perExpense.get(exp.id).total), payer: name(exp.payer),
     })));
     lines.push("", t("whoPaysWhom"));
-    if (!r.simplified.length) lines.push(t("everyoneSquareExcl"));
-    r.simplified.forEach(x => lines.push(t("transferLine", { from: name(x.from), to: name(x.to), amt: fmt(x.amount) })));
+    if (!r.pairwise.length) lines.push(t("everyoneSquareExcl"));
+    r.pairwise.forEach(x => lines.push(t("transferLine", { from: name(x.from), to: name(x.to), amt: fmt(x.amount) })));
     return lines.join("\n");
 }
 
@@ -1155,7 +1204,7 @@ function drawExport(canvas, who) {
     } });
     const rule = () => rows.push({ h: 2, draw(ctx, y) { ctx.fillStyle = IMG.line; ctx.fillRect(pad, y, inner, 2); } });
     const netColor = c => (c > 0 ? IMG.pos : c < 0 ? IMG.neg : IMG.muted);
-    const transfers = r.simplified.filter(x => !p || x.from === p.id || x.to === p.id);
+    const transfers = r.pairwise.filter(x => !p || x.from === p.id || x.to === p.id);
 
     if (!p) {
         // Everyone: one row per person with what they owe in total and their net.
@@ -1210,7 +1259,7 @@ function drawExport(canvas, who) {
         stat(`${t("net")} ${t("netHint")}`, moneyText(r.net[i]), netColor(r.net[i]));
     }
 
-    // Who pays whom (fewest transfers), limited to this person when exporting one person.
+    // Who pays whom (pair by pair), limited to this person when exporting one person.
     rows.push({ h: 24, draw() {} });
     sectionTitle(t("imgSettle"));
     if (!transfers.length) {
@@ -1589,10 +1638,10 @@ function buildReportRows() {
     gap(30);
 
     subHead(t("imgSettle"));
-    if (!r.simplified.length) {
+    if (!r.pairwise.length) {
         add(56, (ctx, y) => { ctx.font = font(24, 500); ctx.fillStyle = IMG.muted; ctx.fillText(t("imgNothing"), pad, y + 36); });
     }
-    r.simplified.forEach(x => add(70, (ctx, y) => {
+    r.pairwise.forEach(x => add(70, (ctx, y) => {
         ctx.fillStyle = IMG.soft; roundRect(ctx, pad, y + 6, inner, 58, 29); ctx.fill();
         let cx = pad + 18;
         cx += drawPill(ctx, cx, y + 35, who(x.from), 300) + 14;

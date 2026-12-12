@@ -385,8 +385,14 @@ td.neg { color: var(--neg); font-weight: 700; }
 .check.bad { color: var(--danger); }
 
 /* ---------- Settle up ---------- */
-.settle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.settle-grid .card { margin-bottom: 20px; }
+.pair-card { margin-bottom: 20px; }
+.transfers .link-btn { font-size: 0.82rem; padding: 3px 10px; }
+.pair-detail { flex-basis: 100%; background: var(--soft); border-radius: 16px; padding: 10px 14px; margin-top: 4px; }
+.pair-detail p { margin: 0 0 6px; }
+.pair-detail table { width: 100%; }
+.pair-detail .pair-result { margin: 8px 0 0; font-weight: 700; }
+.pair-result.pos { color: var(--pos, #2f7d4f); }
+.pair-result.neg { color: var(--neg, #a5531a); }
 .transfers { list-style: none; padding: 0; margin: 0; }
 .transfers li {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -776,7 +782,6 @@ button:not(.glass-btn):not(.name-btn):not(.remove-btn):active:not(:disabled), .f
 
 /* ---------- Responsive ---------- */
 @media (max-width: 700px) {
-    .settle-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
     .card { padding: 18px 16px; }
