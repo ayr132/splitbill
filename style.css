@@ -190,7 +190,7 @@ h3 { font-size: 1.05rem; margin: 0 0 4px; }
 .currency input[type="text"] { width: 60px; text-align: center; padding: 5px; }
 
 /* ---------- Controls ---------- */
-input[type="text"], input[type="number"], select, textarea {
+input[type="text"], input[type="number"], input[type="url"], input[type="date"], input[type="time"], select, textarea {
     font: inherit;
     color: inherit;
     background: var(--field);
@@ -201,6 +201,8 @@ input[type="text"], input[type="number"], select, textarea {
     min-width: 0;
     box-shadow: var(--raise);
 }
+/* Native date/time pickers follow the light or dark theme */
+:root { color-scheme: light dark; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 input:focus-visible, select:focus-visible, button:focus-visible, textarea:focus-visible, .file-btn:focus-within {
     outline: 2px solid var(--accent);
@@ -888,4 +890,111 @@ button:not(.glass-btn):not(.name-btn):not(.remove-btn):active:not(:disabled), .f
 @media (max-width: 560px) {
     .ai-card { flex-direction: column; text-align: center; gap: 14px; }
     .ai-card-btn { width: 100%; }
+}
+
+/* ---------- Plan your trip ---------- */
+body.planning .trip-only { display: none !important; }
+.plan-card { scroll-margin-top: calc(var(--topbar-h, 0px) + 16px); }
+.plan-steps {
+    list-style: none; margin: 0 0 10px; padding: 0;
+    display: flex; gap: 4px; justify-content: space-between; overflow-x: auto;
+}
+.plan-steps li { flex: 1; min-width: 0; }
+.plan-steps button {
+    width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    font: inherit; font-size: 0.8rem; font-weight: 600; color: var(--muted);
+    background: none; border: none; padding: 4px 2px; cursor: pointer; border-radius: 12px;
+}
+.plan-steps button:disabled { cursor: default; opacity: 0.55; }
+.plan-dot {
+    width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center;
+    background: var(--soft); color: var(--muted); font-weight: 700; font-size: 0.85rem;
+    transition: background 0.2s, color 0.2s, transform 0.2s;
+}
+.plan-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.plan-steps li.done .plan-dot { background: var(--soft-btn, var(--soft)); color: var(--text); }
+.plan-steps li.current .plan-dot { background: var(--accent); color: var(--accent-ink); transform: scale(1.1); }
+.plan-steps li.current .plan-label { color: var(--text); }
+.plan-progress { height: 6px; background: var(--soft); border-radius: 999px; overflow: hidden; margin-bottom: 18px; }
+.plan-progress span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.3s ease; }
+#planForm { display: flex; flex-direction: column; gap: 12px; }
+.plan-count { margin: 0; text-align: center; }
+#planBody { display: flex; flex-direction: column; gap: 12px; }
+#planBody > p { margin: 0; }
+.plan-q { margin: 0; text-align: center; font-size: 1.25rem; }
+.plan-counter { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.plan-counter input { width: 110px; text-align: center; font-size: 1.4rem; font-weight: 700; }
+.plan-counter .icon-btn { width: 44px; height: 44px; font-size: 1.5rem; display: grid; place-items: center; padding: 0; }
+.plan-names { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.plan-costs { display: flex; flex-direction: column; gap: 10px; }
+.plan-cost-wrap { display: flex; flex-direction: column; gap: 6px; border-radius: 20px; padding: 6px; margin: -6px; transition: background 0.2s; }
+.plan-cost-wrap.active { background: var(--soft); }
+.plan-cost { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto auto; gap: 8px; align-items: center; }
+.plan-mode button { padding: 5px 11px; font-size: 0.82rem; white-space: nowrap; }
+.plan-cost-note { margin: 0 0 0 14px; }
+.plan-calc { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px 4px; }
+.plan-calc input { font-variant-numeric: tabular-nums; }
+.calc-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.calc-key {
+    font: inherit; font-weight: 700; font-size: 1rem; min-width: 44px; height: 38px; padding: 0 12px;
+    border: 1px solid var(--glass-stroke); border-radius: 999px; cursor: pointer; color: var(--text);
+    background: var(--glass-sheen), var(--field); box-shadow: var(--glass-shadow);
+}
+.calc-key.calc-word { font-size: 0.85rem; }
+.calc-key.calc-eq { background: var(--glass-sheen), var(--accent); color: var(--accent-ink); min-width: 56px; margin-left: auto; }
+.calc-error { font-size: 0.85rem; }
+.plan-cost-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.plan-total { font-weight: 600; color: var(--muted); }
+.plan-for { display: flex; align-items: center; justify-content: center; gap: 8px; margin: -4px 0 0 !important; }
+.plan-for .pill { font-weight: 700; }
+.plan-map-link { display: block; width: fit-content; margin-top: 4px; font-size: 0.9rem; color: var(--accent); font-weight: 600; }
+.plan-total b { color: var(--text); font-variant-numeric: tabular-nums; }
+.plan-nav { display: flex; align-items: center; gap: 8px; }
+
+.plan-tentative { display: flex; flex-direction: column; gap: 10px; }
+.plan-trip-name { margin: 0; text-align: center; font-size: 1.5rem; }
+.plan-tentative > p { margin: -6px 0 4px; text-align: center; }
+.plan-row {
+    display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+    background: var(--soft); border-radius: 16px; padding: 10px 14px;
+}
+.plan-row-label { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+.plan-row-value { font-weight: 600; overflow-wrap: anywhere; }
+.plan-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.plan-budget { background: var(--soft); border-radius: 16px; padding: 10px 14px; }
+.plan-budget-head { display: flex; align-items: center; justify-content: space-between; }
+.plan-budget h4 { margin: 0; color: var(--muted); font-size: 0.9rem; }
+.plan-budget table { width: 100%; }
+.plan-budget p { margin: 6px 0 0; }
+.plan-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.plan-stat { background: var(--soft); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.plan-stat span { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.plan-stat b { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 560px) {
+    /* Seven labels don't fit on a phone: show the dots, and only the current step's label. */
+    .plan-steps .plan-label { display: none; }
+    .plan-steps li.current .plan-label { display: block; }
+    .plan-steps li.current { flex: 2; }
+    .plan-dot { width: 28px; height: 28px; }
+    .plan-q { font-size: 1.1rem; }
+    .plan-names { grid-template-columns: 1fr; }
+    /* Cost name on its own line; amount, mode and remove under it; calculator keys in an even grid */
+    .plan-cost { grid-template-columns: minmax(0, 1fr) auto; }
+    .plan-cost [data-cost-f="label"] { grid-column: 1 / -1; }
+    .plan-cost [data-cost-f="amount"] { grid-column: 1 / -1; }
+    .plan-mode { display: flex; }
+    .plan-mode button { flex: 1; }
+    .calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .calc-key { min-width: 0; height: 42px; }
+    .calc-key.calc-eq { margin-left: 0; }
+    #planForm input { font-size: 16px; }
+    .plan-counter input { font-size: 1.4rem; }
+    .plan-nav .btn { flex: 1; padding: 11px 12px; }
+    .plan-nav .spacer { display: none; }
+    .plan-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .plan-row-label { grid-column: 1 / -1; margin-bottom: -6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .plan-dot, .plan-progress span { transition: none; }
 }

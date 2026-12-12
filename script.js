@@ -93,6 +93,7 @@ document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click"
     if (aiData && $("aiDialog").open) renderAiPreview();
     if ($("exportDialog").open) openExport();
     if ($("reportDialog").open) openReport();
+    renderPlan();
     // Re-translate any error message that's currently on screen.
     setDialogError(dialogErrorState.key, dialogErrorState.vars);
     aiError(aiErrorState.key, aiErrorState.vars);
@@ -121,6 +122,8 @@ function showTab(tab) {
         el.setAttribute("aria-selected", on);
     });
     document.querySelectorAll(".panel").forEach(p => p.classList.toggle("hidden", p.dataset.panel !== tab));
+    // The trip name, AI card and friends list belong to the recorded trip, not the planner.
+    document.body.classList.toggle("planning", tab === "plan");
     try { localStorage.setItem(TAB_KEY, tab); } catch (_) { /* ignore */ }
 }
 document.querySelectorAll(".tab").forEach(el => el.addEventListener("click", () => showTab(el.dataset.tab)));
@@ -507,6 +510,457 @@ function settleUpText() {
     r.pairwise.forEach(x => lines.push(t("transferLine", { from: name(x.from), to: name(x.to), amt: fmt(x.amount) })));
     return lines.join("\n");
 }
+
+// ================= Plan your trip =================
+// A step-by-step planner for a trip that hasn't happened yet. Kept apart from the trip itself
+// (its own storage key), so planning never touches the recorded expenses.
+const PLAN_KEY = "splitbill-plan-v1";
+const PLAN_STEPS = ["name", "date", "location", "people", "names", "budget", "tentative"];
+const PLAN_LABELS = {
+    name: "planStepName", date: "planStepDate", location: "planStepLocation", people: "planStepPeople",
+    names: "planStepNames", budget: "planStepBudget", tentative: "planStepTentative",
+};
+const emptyPlan = () => ({
+    step: 0, reached: 0, name: "", start: "", startTime: "", end: "", endTime: "",
+    location: "", mapLink: "", count: 2, names: [], budget: [],
+});
+// Only plain web links are allowed, so a pasted link can't run script when opened.
+const isWebLink = s => /^https?:\/\/\S+$/i.test((s || "").trim());
+
+let plan = loadPlan();
+let planErrorKey = "";
+
+function loadPlan() {
+    try {
+        const p = JSON.parse(localStorage.getItem(PLAN_KEY));
+        if (p && typeof p === "object") return { ...emptyPlan(), ...p };
+    } catch (_) { /* unavailable or corrupt */ }
+    return emptyPlan();
+}
+function savePlan() {
+    try { localStorage.setItem(PLAN_KEY, JSON.stringify(plan)); } catch (_) { /* ignore */ }
+}
+
+const parseDay = s => { const [y, m, d] = (s || "").split("-").map(Number); return y ? new Date(y, m - 1, d) : null; };
+const planDays = () => {
+    const a = parseDay(plan.start), b = parseDay(plan.end) || a;
+    return a ? Math.round((b - a) / 86400000) + 1 : 0;
+};
+// A cost is either a group total or a per-person amount (multiplied by the number of people).
+const costTotal = it => toCents(it.amount) * (it.mode === "person" ? Math.max(plan.count, 0) : 1);
+const planTotal = () => plan.budget.reduce((s, it) => s + costTotal(it), 0);
+let planCalcRow = null;   // the cost whose calculator is showing
+
+// ---------- Mini calculator ----------
+// Evaluates + − × ÷, brackets and postfix % (10% = 0.1) without eval(). Returns null when invalid.
+function calcEvaluate(expr) {
+    const src = String(expr).replace(/[×xX]/g, "*").replace(/[÷:]/g, "/").replace(/[−–]/g, "-").replace(/,/g, "");
+    const tokens = src.match(/\d*\.?\d+|[-+*/%()]|\S/g) || [];
+    let i = 0;
+    const peek = () => tokens[i];
+    const factor = () => {
+        let tok = tokens[i++];
+        if (tok === "-") { const v = factor(); return v === null ? null : -v; }
+        if (tok === "+") return factor();
+        let v;
+        if (tok === "(") { v = sum(); if (tokens[i++] !== ")") return null; }
+        else if (tok !== undefined && /^\d*\.?\d+$/.test(tok)) v = parseFloat(tok);
+        else return null;
+        while (peek() === "%") { i++; v = v === null ? null : v / 100; }
+        return v;
+    };
+    const term = () => {
+        let v = factor();
+        while (v !== null && (peek() === "*" || peek() === "/")) {
+            const op = tokens[i++], r = factor();
+            if (r === null || (op === "/" && r === 0)) return null;
+            v = op === "*" ? v * r : v / r;
+        }
+        return v;
+    };
+    function sum() {
+        let v = term();
+        while (v !== null && (peek() === "+" || peek() === "-")) {
+            const op = tokens[i++], r = term();
+            if (r === null) return null;
+            v = op === "+" ? v + r : v - r;
+        }
+        return v;
+    }
+    if (!tokens.length) return null;
+    const v = sum();
+    return i === tokens.length && Number.isFinite(v) ? v : null;
+}
+const calcText = v => String(Math.round(v * 100) / 100);
+
+function planDateText() {
+    const locale = window.I18n.getLang() === "ms" ? "ms-MY" : "en-GB";
+    const fmtDay = d => d.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+    const fmtTime = hm => {
+        const [h, m] = hm.split(":").map(Number);
+        return new Date(2000, 0, 1, h, m).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+    };
+    const a = parseDay(plan.start), b = parseDay(plan.end);
+    if (!a) return "";
+    const days = planDays();
+    const start = fmtDay(a) + (plan.startTime ? `, ${fmtTime(plan.startTime)}` : "");
+    let range = start;
+    if (b && days > 1) range = `${start} – ${fmtDay(b)}${plan.endTime ? `, ${fmtTime(plan.endTime)}` : ""}`;
+    else if (plan.endTime) range = `${start} – ${fmtTime(plan.endTime)}`;
+    return `${range} · ${days > 1 ? t("planDays", { n: days }) : t("planOneDay")}`;
+}
+
+// What stops the current step from moving on ("" when it's fine).
+function planCheck(step) {
+    switch (PLAN_STEPS[step]) {
+        case "name": return plan.name.trim() ? "" : "planErrName";
+        case "date":
+            if (!plan.start) return "planErrDate";
+            if (plan.end && plan.end < plan.start) return "planErrEnd";
+            // Same day (or no end date): the end time can't be before the start time.
+            if ((!plan.end || plan.end === plan.start) && plan.startTime && plan.endTime && plan.endTime < plan.startTime) return "planErrEndTime";
+            return "";
+        case "location":
+            if (!plan.location.trim()) return "planErrLocation";
+            return plan.mapLink.trim() && !isWebLink(plan.mapLink) ? "planErrLink" : "";
+        case "people": return plan.count >= 1 ? "" : "planErrPeople";
+        default: return "";
+    }
+}
+
+function setPlanError(key) {
+    planErrorKey = key;
+    $("planError").textContent = key ? t(key) : "";
+}
+
+function renderPlan() {
+    const step = plan.step;
+    const key = PLAN_STEPS[step];
+    const last = PLAN_STEPS.length - 1;
+
+    $("planSteps").innerHTML = PLAN_STEPS.map((k, i) => `
+        <li class="${i === step ? "current" : ""} ${i < step || i <= plan.reached ? "done" : ""}">
+            <button type="button" data-plan-go="${i}" ${i > plan.reached ? "disabled" : ""} ${i === step ? 'aria-current="step"' : ""}>
+                <span class="plan-dot">${i + 1}</span><span class="plan-label">${t(PLAN_LABELS[k])}</span>
+            </button>
+        </li>`).join("");
+    $("planBar").style.width = `${(step / last) * 100}%`;
+    $("planCount").textContent = t("planStepOf", { n: step + 1, total: PLAN_STEPS.length });
+
+    const q = text => `<h3 class="plan-q">${text}</h3>`;
+    let body = "";
+    if (key === "name") {
+        body = `${q(t("planNameQ"))}
+            <input type="text" data-plan="name" value="${esc(plan.name)}" placeholder="${esc(t("planNamePh"))}" aria-label="${esc(t("planStepName"))}" autocomplete="off">`;
+    } else if (key === "date") {
+        body = `${q(t("planDateQ"))}
+            <div class="grid-2">
+                <label class="field">${t("planStart")}<input type="date" data-plan="start" value="${esc(plan.start)}"></label>
+                <label class="field">${t("planStartTime")}<input type="time" data-plan="startTime" value="${esc(plan.startTime)}"></label>
+                <label class="field">${t("planEnd")}<input type="date" data-plan="end" value="${esc(plan.end)}" min="${esc(plan.start)}"></label>
+                <label class="field">${t("planEndTime")}<input type="time" data-plan="endTime" value="${esc(plan.endTime)}"></label>
+            </div>`;
+    } else if (key === "location") {
+        body = `${q(t("planLocationQ"))}
+            <input type="text" data-plan="location" value="${esc(plan.location)}" placeholder="${esc(t("planLocationPh"))}" aria-label="${esc(t("planStepLocation"))}" autocomplete="off">
+            <label class="field">${t("planMapLink")}
+                <input type="url" data-plan="mapLink" value="${esc(plan.mapLink)}" placeholder="${esc(t("planMapLinkPh"))}" inputmode="url" autocomplete="off">
+            </label>
+            <p class="muted small-text">${t("planMapLinkHint")}</p>`;
+    } else if (key === "people") {
+        body = `${q(t("planPeopleQ"))}
+            <div class="plan-counter">
+                <button type="button" class="icon-btn" data-plan-count="-1" aria-label="${esc(t("planFewer"))}">−</button>
+                <input type="number" data-plan="count" min="1" max="99" inputmode="numeric" value="${plan.count}" aria-label="${esc(t("planStepPeople"))}">
+                <button type="button" class="icon-btn" data-plan-count="1" aria-label="${esc(t("planMore"))}">+</button>
+            </div>`;
+    } else if (key === "names") {
+        body = `${q(t("planNamesQ"))}
+            <p class="muted small-text">${t("planNamesHint")}</p>
+            <div class="plan-names">${Array.from({ length: plan.count }, (_, i) => `
+                <input type="text" data-plan-name="${i}" value="${esc(plan.names[i] || "")}" placeholder="${esc(t("planPersonPh", { n: i + 1 }))}" aria-label="${esc(t("planPersonPh", { n: i + 1 }))}" autocomplete="off">`).join("")}
+            </div>`;
+    } else if (key === "budget") {
+        if (!plan.budget.length) plan.budget.push({ id: uid(), label: "", amount: "", mode: "total" });
+        if (!plan.budget.some(it => it.id === planCalcRow)) planCalcRow = plan.budget[0].id;
+        body = `${q(t("planBudgetQ"))}
+            <p class="plan-for">
+                <span class="pill" style="--pc:${COLORS[0]}">${plan.count === 1 ? t("planForOnePerson") : t("planForPeople", { n: plan.count })}</span>
+                <button type="button" class="link-btn" data-plan-go="3">${t("edit")}</button>
+            </p>
+            <p class="muted small-text">${t("planBudgetHint")}</p>
+            <div class="plan-costs">${plan.budget.map(it => {
+                const active = it.id === planCalcRow;
+                const mode = it.mode === "person" ? "person" : "total";
+                const ops = [["+", "calcAdd"], ["−", "calcSubtract"], ["×", "calcMultiply"], ["÷", "calcDivide"], ["%", "calcPercent"]];
+                return `
+                <div class="plan-cost-wrap ${active ? "active" : ""}" data-cost="${it.id}">
+                    <div class="plan-cost">
+                        <input type="text" data-cost-f="label" value="${esc(it.label)}" placeholder="${esc(t("planItemPh"))}" aria-label="${esc(t("thItem"))}" autocomplete="off">
+                        <input type="number" data-cost-f="amount" min="0" step="0.01" inputmode="decimal" value="${esc(it.amount)}" placeholder="0.00" aria-label="${esc(t("thAmount"))}">
+                        <div class="seg plan-mode" role="group" aria-label="${esc(t("planCostMode"))}">
+                            <button type="button" data-cost-mode="person" class="${mode === "person" ? "active" : ""}" aria-pressed="${mode === "person"}">${t("planModePerson")}</button>
+                            <button type="button" data-cost-mode="total" class="${mode === "total" ? "active" : ""}" aria-pressed="${mode === "total"}">${t("planModeTotal")}</button>
+                        </div>
+                        <button type="button" class="icon-btn" data-cost-remove="${it.id}" aria-label="${esc(t("planRemoveCost"))}">&times;</button>
+                    </div>
+                    <p class="plan-cost-note muted small-text ${mode === "person" && toCents(it.amount) ? "" : "hidden"}">${t("planTimesPeople", { n: plan.count, amt: money(costTotal(it)) })}</p>
+                    <div class="plan-calc ${active ? "" : "hidden"}">
+                        <input type="text" data-calc inputmode="decimal" placeholder="${esc(t("planCalcPh"))}" aria-label="${esc(t("planCalcPh"))}" autocomplete="off">
+                        <div class="calc-keys">
+                            ${ops.map(([sym, label]) => `<button type="button" class="calc-key" data-calc-op="${sym}" aria-label="${esc(t(label))}" title="${esc(t(label))}">${sym}</button>`).join("")}
+                            <button type="button" class="calc-key calc-word" data-calc-round title="${esc(t("calcRound"))}">${t("calcRound")}</button>
+                            <button type="button" class="calc-key calc-eq" data-calc-eq aria-label="${esc(t("calcEqual"))}" title="${esc(t("calcEqual"))}">=</button>
+                        </div>
+                        <p class="error calc-error" aria-live="polite"></p>
+                    </div>
+                </div>`;
+            }).join("")}
+            </div>
+            <div class="plan-cost-foot">
+                <button type="button" class="btn ghost small" data-cost-add>${t("planAddCost")}</button>
+                <span class="plan-total">${t("planBudgetTotal")}: <b id="planTotal">${money(planTotal())}</b></span>
+            </div>`;
+    } else {
+        body = planTentativeHtml();
+    }
+    $("planBody").innerHTML = body;
+    $("planError").textContent = planErrorKey ? t(planErrorKey) : "";
+
+    const namesEmpty = key === "names" && !plan.names.slice(0, plan.count).some(n => n && n.trim());
+    const nextLabel = step === last - 1 ? t("planSeeTentative") : namesEmpty ? t("planSkip") : t("planNext");
+    $("planNav").innerHTML = step === last
+        ? `<button type="button" class="btn ghost danger-text" data-plan-reset>${t("planStartOver")}</button>
+           <span class="spacer"></span>
+           <button type="button" class="btn" data-plan-go="0">${t("edit")}</button>`
+        : `${step > 0 ? `<button type="button" class="btn ghost" data-plan-back>${t("planBack")}</button>` : ""}
+           <span class="spacer"></span>
+           <button type="submit" class="btn">${nextLabel}</button>`;
+}
+
+function planTentativeHtml() {
+    const total = planTotal();
+    const days = planDays();
+    const names = plan.names.slice(0, plan.count).map(n => (n || "").trim()).filter(Boolean);
+    const perPerson = plan.count ? Math.round(total / plan.count) : 0;
+    const row = (label, value, step) => `
+        <div class="plan-row">
+            <span class="plan-row-label">${label}</span>
+            <span class="plan-row-value">${value}</span>
+            <button type="button" class="link-btn" data-plan-go="${step}">${t("edit")}</button>
+        </div>`;
+    const who = `${plan.count === 1 ? t("planOnePerson") : t("planPeopleN", { n: plan.count })}${
+        names.length ? `<span class="plan-people">${names.map((n, i) => `<span class="pill" style="--pc:${COLORS[i % COLORS.length]}">${esc(n)}</span>`).join("")}</span>` : ""}`;
+    const costs = plan.budget.filter(it => it.label.trim() || toCents(it.amount));
+    return `
+        <div class="plan-tentative">
+            <h3 class="plan-trip-name">${esc(plan.name)}</h3>
+            <p class="muted">${t("planTentativeTitle")}</p>
+            ${row(t("planWhen"), esc(planDateText()), 1)}
+            ${row(t("planWhere"), `${esc(plan.location)}${isWebLink(plan.mapLink)
+                ? `<a class="plan-map-link" href="${esc(plan.mapLink.trim())}" target="_blank" rel="noopener noreferrer">📍 ${t("planOpenMap")}</a>` : ""}`, 2)}
+            ${row(t("planWho"), who, 4)}
+            <div class="plan-budget">
+                <div class="plan-budget-head">
+                    <h4>${t("planStepBudget")}</h4>
+                    <button type="button" class="link-btn" data-plan-go="5">${t("edit")}</button>
+                </div>
+                ${costs.length ? `<table>
+                    <tbody>${costs.map(it => `<tr><td>${esc(it.label || t("defaultItem"))}${it.mode === "person"
+                        ? ` <span class="muted small-text">(${money(toCents(it.amount))} × ${plan.count})</span>` : ""}</td>${moneyCell(costTotal(it))}</tr>`).join("")}</tbody>
+                    <tfoot><tr><td>${t("planBudgetTotal")}</td>${moneyCell(total)}</tr></tfoot>
+                </table>` : `<p class="muted">${t("planNoBudget")}</p>`}
+            </div>
+            <div class="plan-stats">
+                <div class="plan-stat"><span>${t("planBudgetTotal")}</span><b>${money(total)}</b></div>
+                <div class="plan-stat"><span>${t("planPerPerson")}</span><b>${money(perPerson)}</b></div>
+                ${days > 1 ? `<div class="plan-stat"><span>${t("planPerPersonDay")}</span><b>${money(Math.round(perPerson / days))}</b></div>` : ""}
+            </div>
+        </div>`;
+}
+
+// Jumping ahead stops at the first earlier step that isn't filled in yet.
+function jumpPlan(target) {
+    for (let i = 0; i < target; i++) {
+        const err = planCheck(i);
+        if (err) { goPlan(i); setPlanError(err); return; }
+    }
+    goPlan(target);
+}
+
+function goPlan(step) {
+    plan.step = Math.max(0, Math.min(PLAN_STEPS.length - 1, step));
+    plan.reached = Math.max(plan.reached, plan.step);
+    setPlanError("");
+    savePlan();
+    renderPlan();
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    $("planSteps").closest(".plan-card").scrollIntoView({ behavior, block: "start" });
+    $("planBody").querySelector("input")?.focus({ preventScroll: true });
+}
+
+$("planForm").addEventListener("submit", e => {
+    e.preventDefault();
+    const err = planCheck(plan.step);
+    if (err) { setPlanError(err); $("planBody").querySelector("input")?.focus(); return; }
+    goPlan(plan.step + 1);
+});
+
+// Typing updates the plan without re-rendering, so the cursor stays put.
+$("planForm").addEventListener("input", e => {
+    const el = e.target;
+    if (el.dataset.plan === "count") {
+        const n = parseInt(el.value, 10);
+        plan.count = Number.isFinite(n) ? Math.max(0, Math.min(99, n)) : 0;
+    } else if (el.dataset.plan) {
+        plan[el.dataset.plan] = el.value;
+        if (el.dataset.plan === "start") {
+            const end = $("planBody").querySelector("[data-plan='end']");
+            if (end) end.min = el.value;
+        }
+    } else if (el.dataset.planName !== undefined) {
+        plan.names[Number(el.dataset.planName)] = el.value;
+        const btn = $("planNav").querySelector("[type='submit']");
+        const empty = !plan.names.slice(0, plan.count).some(n => n && n.trim());
+        if (btn) btn.textContent = empty ? t("planSkip") : t("planNext");
+    } else if (el.dataset.costF) {
+        const it = plan.budget.find(x => x.id === el.closest("[data-cost]").dataset.cost);
+        if (it) it[el.dataset.costF] = el.value;
+        updatePlanCosts();
+    } else if (el.dataset.calc !== undefined) {
+        el.closest(".plan-calc").querySelector(".calc-error").textContent = "";
+        return;
+    }
+    if (planErrorKey) setPlanError("");
+    savePlan();
+});
+
+// Refresh the running total and each per-person note without re-rendering the inputs.
+function updatePlanCosts() {
+    const total = $("planTotal");
+    if (total) total.innerHTML = money(planTotal());
+    plan.budget.forEach(it => {
+        const note = $("planBody").querySelector(`[data-cost="${it.id}"] .plan-cost-note`);
+        if (!note) return;
+        note.innerHTML = t("planTimesPeople", { n: plan.count, amt: money(costTotal(it)) });
+        note.classList.toggle("hidden", !(it.mode === "person" && toCents(it.amount)));
+    });
+}
+
+// Show the calculator under whichever cost is being worked on.
+function showCalcFor(id) {
+    if (planCalcRow === id) return;
+    planCalcRow = id;
+    $("planBody").querySelectorAll(".plan-cost-wrap").forEach(w => {
+        const on = w.dataset.cost === id;
+        w.classList.toggle("active", on);
+        w.querySelector(".plan-calc").classList.toggle("hidden", !on);
+    });
+}
+$("planForm").addEventListener("focusin", e => {
+    const wrap = e.target.closest(".plan-cost-wrap");
+    if (wrap) showCalcFor(wrap.dataset.cost);
+});
+
+// "=": work out the sum and put the answer into this cost's amount.
+function calcEquals(wrap) {
+    const box = wrap.querySelector("[data-calc]");
+    const err = wrap.querySelector(".calc-error");
+    if (!box.value.trim()) return;
+    const v = calcEvaluate(box.value);
+    if (v === null || v < 0) { err.textContent = t("calcError"); return; }
+    err.textContent = "";
+    const it = plan.budget.find(x => x.id === wrap.dataset.cost);
+    box.value = calcText(v);
+    it.amount = (Math.round(v * 100) / 100).toFixed(2);
+    wrap.querySelector("[data-cost-f='amount']").value = it.amount;
+    updatePlanCosts();
+    savePlan();
+}
+
+$("planForm").addEventListener("keydown", e => {
+    // Enter in the calculator means "=", not "next step".
+    if (e.key === "Enter" && e.target.dataset.calc !== undefined) {
+        e.preventDefault();
+        calcEquals(e.target.closest(".plan-cost-wrap"));
+    }
+});
+
+$("planForm").addEventListener("click", e => {
+    const calcWrap = e.target.closest(".plan-cost-wrap");
+    if (calcWrap && e.target.closest("[data-calc-op], [data-calc-round], [data-calc-eq], [data-cost-mode]")) {
+        const box = calcWrap.querySelector("[data-calc]");
+        const err = calcWrap.querySelector(".calc-error");
+        const op = e.target.closest("[data-calc-op]");
+        const mode = e.target.closest("[data-cost-mode]");
+        if (mode) {
+            const it = plan.budget.find(x => x.id === calcWrap.dataset.cost);
+            it.mode = mode.dataset.costMode;
+            calcWrap.querySelectorAll("[data-cost-mode]").forEach(b => {
+                const on = b === mode;
+                b.classList.toggle("active", on);
+                b.setAttribute("aria-pressed", on);
+            });
+            updatePlanCosts();
+            savePlan();
+            return;
+        }
+        if (op) {
+            // Start from the amount already entered when the calculator is empty.
+            const amount = calcWrap.querySelector("[data-cost-f='amount']").value;
+            if (!box.value.trim() && amount && op.dataset.calcOp !== "%") box.value = amount;
+            box.value = op.dataset.calcOp === "%" ? `${box.value.trimEnd()}%` : `${box.value.trimEnd()} ${op.dataset.calcOp} `;
+            err.textContent = "";
+        } else if (e.target.closest("[data-calc-round]")) {
+            const v = calcEvaluate(box.value || calcWrap.querySelector("[data-cost-f='amount']").value);
+            if (v === null) err.textContent = t("calcError");
+            else { box.value = String(Math.round(v)); err.textContent = ""; }
+        } else {
+            calcEquals(calcWrap);
+        }
+        box.focus();
+        return;
+    }
+    const go = e.target.closest("[data-plan-go]");
+    if (go) { jumpPlan(Number(go.dataset.planGo)); return; }
+    if (e.target.closest("[data-plan-back]")) { goPlan(plan.step - 1); return; }
+    const count = e.target.closest("[data-plan-count]");
+    if (count) {
+        plan.count = Math.max(1, Math.min(99, (plan.count || 0) + Number(count.dataset.planCount)));
+        $("planBody").querySelector("[data-plan='count']").value = plan.count;
+        if (planErrorKey) setPlanError("");
+        savePlan();
+        return;
+    }
+    if (e.target.closest("[data-cost-add]")) {
+        const id = uid();
+        plan.budget.push({ id, label: "", amount: "", mode: "total" });
+        planCalcRow = id;
+        savePlan();
+        renderPlan();
+        $("planBody").querySelector(`[data-cost="${id}"] input`)?.focus();
+        return;
+    }
+    const remove = e.target.closest("[data-cost-remove]");
+    if (remove) {
+        plan.budget = plan.budget.filter(x => x.id !== remove.dataset.costRemove);
+        savePlan();
+        renderPlan();
+        return;
+    }
+    if (e.target.closest("[data-plan-reset]") && confirm(t("planStartOverConfirm"))) {
+        plan = emptyPlan();
+        setPlanError("");
+        savePlan();
+        renderPlan();
+    }
+});
+
+// The step list sits above the form, so it needs its own listener.
+$("planSteps").addEventListener("click", e => {
+    const go = e.target.closest("[data-plan-go]");
+    if (go && !go.disabled) jumpPlan(Number(go.dataset.planGo));
+});
 
 // ================= Friends events =================
 $("getStartedBtn").addEventListener("click", () => {
@@ -1872,3 +2326,4 @@ $("reportFormat").addEventListener("click", e => {
 applyLanguage();
 showTab(currentTab());
 render();
+renderPlan();
