@@ -242,7 +242,9 @@ function renderSpend() {
         .sort((a, b) => (order.get(a.exp.payer) ?? 1e9) - (order.get(b.exp.payer) ?? 1e9));
     const total = spendSlices.reduce((a, s) => a + s.total, 0);
     $("spendCard").classList.toggle("hidden", !total);
-    $("reportCta").classList.toggle("hidden", !state.expenses.length || !state.people.length);
+    const noReport = !state.expenses.length || !state.people.length;
+    $("reportCta").classList.toggle("hidden", noReport);
+    $("reportBtnSummary").classList.toggle("hidden", noReport);
     hidePieTip();
     if (!total) return;
 
@@ -1759,6 +1761,7 @@ async function downloadReport() {
 }
 
 $("reportBtn").addEventListener("click", openReport);
+$("reportBtnSummary").addEventListener("click", openReport);
 $("reportCloseBtn").addEventListener("click", () => $("reportDialog").close());
 $("reportDialog").addEventListener("close", () => { reportCache = null; $("reportPages").replaceChildren(); });
 $("reportDownloadBtn").addEventListener("click", downloadReport);

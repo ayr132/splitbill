@@ -224,7 +224,10 @@
                     <h2 data-i18n="summaryTitle"></h2>
                     <p class="muted" data-i18n="summaryDesc"></p>
                 </div>
-                <button type="button" class="btn" id="copyBtn" data-i18n="copyBtn"></button>
+                <div class="head-actions">
+                    <button type="button" class="btn" id="copyBtn" data-i18n="copyBtn"></button>
+                    <button type="button" class="btn hidden" id="reportBtnSummary"><span class="ico ico-money" aria-hidden="true"></span><span data-i18n="reportBtn"></span></button>
+                </div>
             </div>
             <p class="muted" id="copyStatus" aria-live="polite"></p>
             <div class="card table-scroll" id="billSummary"></div>
